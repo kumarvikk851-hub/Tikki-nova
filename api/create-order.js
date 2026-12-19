@@ -8,8 +8,8 @@ module.exports = async function handler(req, res) {
     const inr = PACKS[coins];
     if (!inr) return res.status(400).json({ error: 'Invalid coin pack' });
 
-    const keyId = process.env.RAZORPAY_KEY_ID;
-    const keySecret = process.env.RAZORPAY_KEY_SECRET;
+    const keyId = (process.env.RAZORPAY_KEY_ID || '').trim();
+    const keySecret = (process.env.RAZORPAY_KEY_SECRET || '').trim();
     if (!keyId || !keySecret) return res.status(500).json({ error: 'Razorpay keys not configured on Vercel' });
 
     const authHeader = 'Basic ' + Buffer.from(keyId + ':' + keySecret).toString('base64');
@@ -24,7 +24,11 @@ module.exports = async function handler(req, res) {
       })
     });
     const order = await r.json();
-    if (!r.ok) return res.status(r.status).json({ error: order?.error?.description || 'Razorpay order failed' });
+    if (!r.ok) {
+      return res.status(r.status).json({
+        error: (order?.error?.description || 'Razorpay order failed') + ` [id:${keyId.slice(-4)} len:${keyId.length},${keySecret.length}]`
+      });
+    }
 
     return res.status(200).json({ orderId: order.id, amount: order.amount, currency: order.currency, keyId, coins });
   } catch (err) {
