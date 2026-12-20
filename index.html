@@ -3889,6 +3889,181 @@ function addNotification(type, htmlText) {
     });
     saveStories24h(); closeStoryStudio(); showToast(`🎉 Story #${state.myStories.length} Posted! (24h auto-delete)`);
   };
+  // === UI CLEANUP: SETTINGS GEAR, MOVE BUY HISTORY, HIDE ₹ RATE BEFORE WITHDRAW, USER PROFILE REPORT ===
+  (function organizeWalletAndProfileUI() {
+    const buyPanel = document.getElementById('wallet-buy-panel');
+    const buyHistList = document.getElementById('coin-buy-history-list');
+    const buyHistCard = buyHistList ? buyHistList.closest('.card-box') : null;
+    if (buyPanel && buyHistCard) {
+      buyHistCard.style.marginTop = '12px';
+      buyPanel.appendChild(buyHistCard);
+    }
+
+    document.querySelectorAll('#screen-profile .card-box').forEach(box => {
+      if (box.textContent.includes('Account, Safety')) box.style.display = 'none';
+    });
+
+    const profHdrBtns = document.querySelector('#screen-profile .top-header > div:last-child');
+    const logoutBtn = document.querySelector('#screen-profile button[onclick="logoutToLogin()"]');
+    if (profHdrBtns && logoutBtn && !document.getElementById('prof-settings-btn')) {
+      const sb = document.createElement('button');
+      sb.id = 'prof-settings-btn';
+      sb.className = 'icon-btn';
+      sb.textContent = '⚙️';
+      sb.onclick = openProfileSettingsModal;
+      profHdrBtns.insertBefore(sb, logoutBtn);
+    }
+
+    const wInr = document.getElementById('wallet-inr-val');
+    if (wInr) {
+      wInr.style.display = 'none';
+      const lbl = wInr.previousElementSibling && wInr.previousElementSibling.previousElementSibling;
+      if (lbl && lbl.textContent.includes('Earned Diamonds')) lbl.textContent = 'Earned Diamonds';
+    }
+
+    const convCard = document.getElementById('convert-coins-inp') ? document.getElementById('convert-coins-inp').closest('.card-box') : null;
+    if (convCard) {
+      const desc = convCard.querySelector('div[style*="color:#d8b4fe"]');
+      if (desc) desc.innerHTML = '100 Coins ke <b>2 Diamonds</b> milte hain.';
+    }
+
+    const homeCr = document.querySelector('#screen-home .creator-row .handle');
+    if (homeCr) { homeCr.style.cursor = 'pointer'; homeCr.onclick = () => openUserProfileModal('riya'); }
+    const homeAv = document.querySelector('#screen-home .creator-row .mini-avatar');
+    if (homeAv) { homeAv.style.cursor = 'pointer'; homeAv.onclick = () => openUserProfileModal('riya'); }
+    const reelCr = document.getElementById('reels-creator-name');
+    if (reelCr) { reelCr.style.cursor = 'pointer'; reelCr.onclick = () => { if (!state.reelsIsSelf) openUserProfileModal('riya'); }; }
+  })();
+
+  function updateConvertPreview() {
+    const c = parseInt(document.getElementById('convert-coins-inp')?.value || '0', 10);
+    const sets = Math.floor(Math.max(0, c) / 100), d = sets * 2;
+    const txt = document.getElementById('convert-preview-txt');
+    if (txt) txt.textContent = `${sets * 100} Coins = ${d} Diamonds`;
+  }
+  updateConvertPreview();
+
+  function updateWithdrawPreview() {
+    const d = parseInt(document.getElementById('wd-diamonds-amt')?.value || '0', 10);
+    const inr = Math.max(0, d) * DIAMOND_RATE_INR;
+    const el = document.getElementById('wd-inr-preview');
+    if (el) el.textContent = `1 💎 = ₹1.50 • Payout: ${d || 0} 💎 = ₹${formatInr(inr)} INR`;
+  }
+
+  function openProfileSettingsModal() {
+    const blkCnt = (state.blockedUsers || []).length;
+    document.getElementById('modal-content').innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+        <span style="font-size:16px;font-weight:800;">⚙️ Settings & Privacy</span>
+        <button class="icon-btn" onclick="closeModal()">✕</button>
+      </div>
+      <button class="follow-btn" style="width:100%;padding:11px;font-size:13px;background:#230c4a;margin-bottom:8px;" onclick="openLegalModal('privacy')">📜 Privacy Policy</button>
+      <button class="follow-btn" style="width:100%;padding:11px;font-size:13px;background:#230c4a;margin-bottom:8px;" onclick="openLegalModal('terms')">📄 Terms & Rules</button>
+      <button class="follow-btn" style="width:100%;padding:11px;font-size:13px;background:#230c4a;border-color:#a855f7;margin-bottom:8px;" onclick="openBlockedUsersModal()">🚫 Blocked Users (${blkCnt})</button>
+      <button class="follow-btn" style="width:100%;padding:11px;font-size:13px;background:rgba(239,68,68,0.2);border-color:#ef4444;color:#fca5a5;" onclick="openDeleteAccountModal()">🗑️ Delete My Account</button>`;
+    document.getElementById('modal-backdrop').classList.add('active');
+  }
+
+  function openUserProfileModal(uid) {
+    const u = state.usersList.find(x => x.id === uid);
+    if (!u) return;
+    if (isUserBlocked(uid)) { showToast('🚫 Yeh user blocked hai (Settings se unblock karein)'); return; }
+    const mutual = u.youFollow && u.followsYou;
+    document.getElementById('modal-content').innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <span style="font-size:15px;font-weight:800;">👤 User Profile</span>
+        <button class="icon-btn" onclick="closeModal()">✕</button>
+      </div>
+      <div style="text-align:center;margin-bottom:14px;">
+        <div style="width:74px;height:74px;border-radius:50%;margin:0 auto 8px;background:linear-gradient(135deg,#ec4899,#9333ea);border:2.5px solid var(--gold);display:flex;align-items:center;justify-content:center;font-size:36px;">${u.avatar}</div>
+        <div style="font-size:17px;font-weight:800;">${escapeHtml(u.name)}</div>
+        <div style="font-size:12.5px;color:var(--gold);margin-bottom:6px;">${escapeHtml(u.handle)}</div>
+        <div style="font-size:11.5px;color:${mutual ? '#4ade80' : '#c4b5fd'};">${mutual ? '✓ Mutual Follow (Message Unlocked)' : (u.followsYou ? 'Follows you • Follow back karke message karein' : 'Tikki Nova Creator')}</div>
+      </div>
+      <div style="display:grid;grid-template-columns:${mutual ? '1fr 1fr' : '1fr'};gap:8px;margin-bottom:10px;">
+        <button class="primary-btn" onclick="toggleUserFollow('${u.id}');openUserProfileModal('${u.id}')">${u.youFollow ? 'Following ✓' : (u.followsYou ? '+ Follow Back' : '+ Follow')}</button>
+        ${mutual ? `<button class="gold-btn" onclick="openChatWithUser('${u.id}')">💬 Message</button>` : ''}
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+        <button class="follow-btn" style="padding:10px;font-size:12px;background:#230c4a;border-color:#f59e0b;color:#fde047;" onclick="reportUserById('${u.id}')">🚩 Report Account</button>
+        <button class="follow-btn" style="padding:10px;font-size:12px;background:rgba(239,68,68,0.2);border-color:#ef4444;color:#fca5a5;" onclick="blockUserById('${u.id}');closeModal();">🚫 Block Account</button>
+      </div>`;
+    document.getElementById('modal-backdrop').classList.add('active');
+  }
+
+  function renderDMUsers() {
+    updateFollowingStat();
+    const box = document.getElementById('dm-list-box'); if (!box) return;
+    const activeUsers = state.usersList.filter(u => !isUserBlocked(u.id));
+    box.innerHTML = activeUsers.length ? activeUsers.map(u => {
+      const mutual = u.youFollow && u.followsYou;
+      let btn = mutual
+        ? `<button class="follow-btn" style="background:linear-gradient(90deg,#facc15,#eab308);color:#2e1065;font-weight:800;" onclick="openChatWithUser('${u.id}')">💬 Message</button>`
+        : `<button class="follow-btn ${u.youFollow?'following':''}" onclick="toggleUserFollow('${u.id}')">${u.youFollow?'Following':'+ Follow'}</button>`;
+      const sub = mutual ? '<span style="color:#4ade80;">✓ Mutual • Message Unlocked</span>' : (u.followsYou ? '<span style="color:#fde047;">Follows you</span>' : '<span style="color:#c4b5fd;">🔒 No Follow Back</span>');
+      return `<div class="card-box" style="padding:11px 12px;margin-bottom:8px;"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;"><div onclick="openUserProfileModal('${u.id}')" style="display:flex;align-items:center;gap:9px;min-width:0;cursor:pointer;"><div class="mini-avatar" style="width:38px;height:38px;font-size:18px;">${u.avatar}</div><div><div style="font-size:13px;font-weight:800;">${escapeHtml(u.handle)}</div><div style="font-size:10.5px;">${sub}</div></div></div>${btn}</div></div>`;
+    }).join('') : '<div class="card-box" style="text-align:center;color:#c4b5fd;font-size:12px;">Sabhi users blocked hain.</div>';
+  }
+
+  function renderSearchResults(q) {
+    const box = document.getElementById('user-search-results'); if (!box) return;
+    const term = (q || '').trim().toLowerCase().replace(/^@/, '');
+    const list = state.usersList.filter(u => !isUserBlocked(u.id) && (!term || u.handle.toLowerCase().includes(term) || u.name.toLowerCase().includes(term)));
+    let html = '';
+    if (!term || state.profile.handle.toLowerCase().includes(term) || state.profile.name.toLowerCase().includes(term)) {
+      html += `<div class="viewer-row"><div style="display:flex;gap:10px;align-items:center;"><div class="mini-avatar">👤</div><div><b>${escapeHtml(state.profile.handle)}</b> (You)<div style="font-size:11px;color:#c4b5fd;">${escapeHtml(state.profile.name)}</div></div></div><button class="follow-btn" onclick="closeModal();switchTab('profile')">Profile</button></div>`;
+    }
+    html += list.map(u => {
+      const mutual = u.youFollow && u.followsYou;
+      const btn = mutual
+        ? `<button class="follow-btn" style="background:linear-gradient(90deg,#facc15,#eab308);color:#2e1065;font-weight:800;" onclick="openChatWithUser('${u.id}')">💬</button>`
+        : `<button class="follow-btn ${u.youFollow?'following':''}" onclick="toggleUserFollowFromSearch('${u.id}')">${u.youFollow ? 'Following' : (u.followsYou ? '+ Follow Back' : '+ Follow')}</button>`;
+      return `<div class="viewer-row"><div onclick="openUserProfileModal('${u.id}')" style="display:flex;gap:10px;align-items:center;cursor:pointer;"><div class="mini-avatar">${u.avatar}</div><div><b>${escapeHtml(u.handle)}</b><div style="font-size:11px;color:#c4b5fd;">${escapeHtml(u.name)}</div></div></div><div style="display:flex;gap:4px;align-items:center;">${btn}<button class="follow-btn" style="background:#230c4a;padding:4px 7px;" onclick="openUserProfileModal('${u.id}')">👤</button></div></div>`;
+    }).join('');
+    box.innerHTML = html || '<div style="text-align:center;padding:18px;color:#c4b5fd;font-size:12px;">Koi User ID nahi mili!</div>';
+  }// === REELS AWAJ SIRF REELS DEKHTE WAQT CHALE ===
+  function stopReelsAudioNow() {
+    const rv = document.getElementById('reels-user-video');
+    if (rv && !rv.paused) rv.pause();
+  }
+  function resumeReelsAudioIfActive() {
+    const reelsActive = document.getElementById('screen-reels')?.classList.contains('active');
+    const anyOverlay = Array.from(document.querySelectorAll('.overlay-screen, .full-posts-overlay')).some(el => el.classList.contains('active'));
+    const rv = document.getElementById('reels-user-video');
+    if (reelsActive && !anyOverlay && rv && rv.src && rv.style.display !== 'none') {
+      rv.play().catch(() => {});
+    }
+  }
+
+  const _origSwitchTabAudio = window.switchTab;
+  window.switchTab = function (tab) {
+    if (tab !== 'reels') stopReelsAudioNow();
+    const res = typeof _origSwitchTabAudio === 'function' ? _origSwitchTabAudio(tab) : undefined;
+    if (tab === 'reels') resumeReelsAudioIfActive();
+    else stopReelsAudioNow();
+    return res;
+  };
+
+  ['openUploadModal', 'openVideoStudio', 'openStoryStudio', 'openLiveScreen', 'openPostPreview', 'openStoryScreen', 'handleYourStoryClick', 'openWallet', 'openAiHelpModal', 'openProfileSettingsModal', 'openSearchCreatorsModal', 'openNotificationsTab'].forEach(fn => {
+    const orig = window[fn];
+    if (typeof orig === 'function') {
+      window[fn] = function (...args) {
+        stopReelsAudioNow();
+        return orig.apply(this, args);
+      };
+    }
+  });
+
+  ['closeVideoStudio', 'closeStoryStudio', 'closeLiveScreen', 'closeFullPosts', 'closeStoryScreen', 'closeModal'].forEach(fn => {
+    const orig = window[fn];
+    if (typeof orig === 'function') {
+      window[fn] = function (...args) {
+        const res = orig.apply(this, args);
+        setTimeout(resumeReelsAudioIfActive, 50);
+        return res;
+      };
+    }
+  });
 </script>
 <div id="recaptcha-container"></div>
 <script type="module">
