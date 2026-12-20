@@ -4311,7 +4311,7 @@ function addNotification(type, htmlText) {
    onAuthStateChanged,
     deleteUser
   } from "https://www.gstatic.com/firebasejs/13.3.0/firebase-auth.js";
-  import { getFirestore, doc, getDoc, setDoc, addDoc, collection, query, where, getDocs } from "https://www.gstatic.com/firebasejs/13.3.0/firebase-firestore.js";
+  import { getFirestore, doc, getDoc, setDoc, addDoc, deleteDoc, updateDoc, onSnapshot, collection, query, where, getDocs } from "https://www.gstatic.com/firebasejs/13.3.0/firebase-firestore.js";
 
   const firebaseConfig = {
     apiKey: "AIzaSyA6C4A2iLh7IxIZYJIL0NMr2TaCRCYLlns",
@@ -4327,6 +4327,344 @@ function addNotification(type, htmlText) {
   const auth = getAuth(app);
   let confirmationResult = null;
   const db = getFirestore(app);
+  /* === STAGE 1: 5-PHONE REAL MULTI-USER ENGINE (SEARCH, PROFILE, FOLLOW, CHAT, NOTIFS) === */
+  Promise.resolve().then(() => {
+    let _unsubs = [];
+    let _publicUsers = [];
+    let _followsDocs = [];
+    let _sentMsgs = [];
+    let _recvMsgs = [];
+    let _myNotifs = [];
+
+    function clearRealtimeSubs() {
+      _unsubs.forEach(fn => { try { fn(); } catch {} });
+      _unsubs = [];
+    }
+
+    function compressDpUrl(url) {
+      return new Promise(resolve => {
+        if (!url || !url.startsWith('data:image/') || url.length < 55000) { resolve(url || ''); return; }
+        const img = new Image();
+        img.onload = () => {
+          try {
+            const c = document.createElement('canvas');
+            c.width = 160; c.height = 160;
+            c.getContext('2d').drawImage(img, 0, 0, 160, 160);
+            resolve(c.toDataURL('image/jpeg', 0.72));
+          } catch { resolve(''); }
+        };
+        img.onerror = () => resolve('');
+        img.src = url;
+      });
+    }
+
+    window.syncMyPublicProfile = async function () {
+      const u = auth.currentUser;
+      if (!u) return;
+      const safeHandle = (state.profile.handle && state.profile.handle !== '@')
+        ? state.profile.handle
+        : ('@' + ((state.profile.name || '').replace(/[^a-zA-Z0-9]/g, '').slice(0, 12) || ('Tikki' + u.uid.slice(0, 4))));
+      state.profile.handle = safeHandle;
+      const hEl = document.getElementById('prof-handle');
+      if (hEl) hEl.textContent = safeHandle;
+      const dpSmall = await compressDpUrl(state.profile.dpUrl || u.photoURL || '');
+      try {
+        await setDoc(doc(db, 'publicProfiles', u.uid), {
+          uid: u.uid,
+          name: state.profile.name || 'Tikki User',
+          handle: safeHandle,
+          handleLower: safeHandle.toLowerCase(),
+          bio: state.profile.bio || '',
+          dpUrl: dpSmall,
+          isLive: !!state.isSelfLive,
+          updatedAt: Date.now()
+        }, { merge: true });
+      } catch (e) { console.log('Public profile sync err:', e); }
+    };
+
+    function rebuildUsersAndStats() {
+      const myUid = auth.currentUser ? auth.currentUser.uid : '';
+      const iFollowSet = new Set();
+      const followMeSet = new Set();
+      const folCountMap = {};
+      const ingCountMap = {};
+
+      _followsDocs.forEach(f => {
+        if (!f.fromUid || !f.toUid) return;
+        ingCountMap[f.fromUid] = (ingCountMap[f.fromUid] || 0) + 1;
+        folCountMap[f.toUid] = (folCountMap[f.toUid] || 0) + 1;
+        if (f.fromUid === myUid) iFollowSet.add(f.toUid);
+        if (f.toUid === myUid) followMeSet.add(f.fromUid);
+      });
+
+      const allMsgs = [..._sentMsgs, ..._recvMsgs];
+      const msgMap = {};
+      allMsgs.forEach(m => {
+        const peer = m.fromUid === myUid ? m.toUid : m.fromUid;
+        if (!peer) return;
+        if (!msgMap[peer]) msgMap[peer] = [];
+        msgMap[peer].push({
+          from: m.fromUid === myUid ? 'me' : 'them',
+          text: m.text || '',
+          createdAt: m.createdAt || 0
+        });
+      });
+      Object.keys(msgMap).forEach(k => msgMap[k].sort((a, b) => a.createdAt - b.createdAt));
+
+      state.usersList = _publicUsers
+        .filter(p => p.uid && p.uid !== myUid)
+        .map(p => ({
+          id: p.uid,
+          handle: p.handle || '@TikkiUser',
+          name: p.name || 'Tikki User',
+          bio: p.bio || '',
+          dpUrl: p.dpUrl || '',
+          avatar: '👤',
+          isLive: !!p.isLive,
+          followersCount: folCountMap[p.uid] || 0,
+          followingCount: ingCountMap[p.uid] || 0,
+          youFollow: iFollowSet.has(p.uid),
+          followsYou: followMeSet.has(p.uid),
+          messages: msgMap[p.uid] || []
+        }));
+
+      const pfEl = document.getElementById('prof-followers-stat');
+      if (pfEl && myUid) pfEl.textContent = String(folCountMap[myUid] || 0);
+      const pgEl = document.getElementById('prof-following-stat');
+      if (pgEl && myUid) pgEl.textContent = String(ingCountMap[myUid] || 0);
+
+      if (document.getElementById('screen-inbox')?.classList.contains('active')) {
+        window.renderDMUsers();
+      }
+      const sInp = document.getElementById('user-search-inp');
+      if (sInp && document.getElementById('modal-backdrop')?.classList.contains('active')) {
+        window.renderSearchResults(sInp.value);
+      }
+      if (state.activeChatUserId && document.getElementById('dm-chat-msgs')) {
+        window.renderChatModal();
+      }
+    }
+
+    function avatarHtml(u, size) {
+      if (u.dpUrl) {
+        return `<div class="mini-avatar" style="width:${size}px;height:${size}px;background-image:url('${u.dpUrl}');"></div>`;
+      }
+      return `<div class="mini-avatar" style="width:${size}px;height:${size}px;font-size:${Math.round(size * 0.48)}px;">${u.avatar || '👤'}</div>`;
+    }
+
+    window.openUserPublicProfile = function (uid) {
+      const u = state.usersList.find(x => x.id === uid);
+      if (!u) return;
+      const mutual = u.youFollow && u.followsYou;
+      const dpCircle = u.dpUrl
+        ? `<div style="width:76px;height:76px;border-radius:50%;margin:0 auto 8px;background-image:url('${u.dpUrl}');background-size:cover;background-position:center;border:2.5px solid var(--gold);"></div>`
+        : `<div style="width:76px;height:76px;border-radius:50%;margin:0 auto 8px;background:linear-gradient(135deg,#ec4899,#9333ea);border:2.5px solid var(--gold);display:flex;align-items:center;justify-content:center;font-size:34px;">👤</div>`;
+      const actionBtns = mutual
+        ? `<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px;">
+            <button class="follow-btn following" style="padding:10px;font-size:12.5px;" onclick="toggleUserFollow('${u.id}');setTimeout(()=>openUserPublicProfile('${u.id}'),400)">Friends ✓</button>
+            <button class="gold-btn" style="padding:10px;font-size:12.5px;" onclick="openChatWithUser('${u.id}')">💬 Message</button>
+          </div>`
+        : `<div style="margin-top:12px;">
+            <button class="primary-btn" onclick="toggleUserFollow('${u.id}');setTimeout(()=>openUserPublicProfile('${u.id}'),400)">${u.youFollow ? '✓ Following (Unfollow)' : (u.followsYou ? '+ Follow Back (Unlock Chat)' : '+ Follow')}</button>
+            <div style="font-size:11px;color:#fca5a5;margin-top:6px;">${u.youFollow ? '🔒 Jab yeh aapko Follow Back karenge tab Message khulega' : '🔒 Mutual Follow par Message khulta hai'}</div>
+          </div>`;
+      document.getElementById('modal-content').innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+          <span style="font-size:14px;font-weight:800;">User Profile</span>
+          <button class="icon-btn" onclick="closeModal()">✕</button>
+        </div>
+        <div style="text-align:center;">
+          ${dpCircle}
+          <div style="font-size:17px;font-weight:800;">${escapeHtml(u.name)} ${u.isLive ? '<span style="background:#ef4444;color:#fff;font-size:10px;padding:2px 6px;border-radius:8px;">LIVE</span>' : ''}</div>
+          <div style="font-size:12.5px;color:var(--gold);margin-bottom:4px;">${escapeHtml(u.handle)}</div>
+          <div style="font-size:12px;color:#e9d5ff;margin-bottom:10px;">${escapeHtml(u.bio || 'Tikki Nova Creator ✨')}</div>
+          <div class="card-box" style="display:flex;justify-content:space-around;padding:10px;margin-bottom:6px;">
+            <div><b style="font-size:15px;">${u.followersCount}</b><div style="font-size:10.5px;color:#c4b5fd;">Followers</div></div>
+            <div><b style="font-size:15px;">${u.followingCount}</b><div style="font-size:10.5px;color:#c4b5fd;">Following</div></div>
+          </div>
+          ${actionBtns}
+        </div>`;
+      document.getElementById('modal-backdrop').classList.add('active');
+    };
+
+    window.renderSearchResults = function (q) {
+      const box = document.getElementById('user-search-results'); if (!box) return;
+      const term = (q || '').trim().toLowerCase().replace(/^@/, '');
+      const list = state.usersList.filter(u => !term || u.handle.toLowerCase().includes(term) || u.name.toLowerCase().includes(term));
+      let html = '';
+      if (!term || state.profile.handle.toLowerCase().includes(term) || state.profile.name.toLowerCase().includes(term)) {
+        html += `<div class="viewer-row"><div style="display:flex;gap:10px;align-items:center;cursor:pointer;" onclick="closeModal();switchTab('profile')">${avatarHtml({ dpUrl: state.profile.dpUrl, avatar: '👤' }, 34)}<div><b>${escapeHtml(state.profile.handle)}</b> (You)<div style="font-size:11px;color:#c4b5fd;">${escapeHtml(state.profile.name)}</div></div></div><button class="follow-btn" onclick="closeModal();switchTab('profile')">My Profile</button></div>`;
+      }
+      html += list.map(u => {
+        const mutual = u.youFollow && u.followsYou;
+        const btn = mutual
+          ? `<button class="follow-btn" style="background:linear-gradient(90deg,#facc15,#eab308);color:#2e1065;font-weight:800;" onclick="openChatWithUser('${u.id}')">💬 Message</button>`
+          : `<button class="follow-btn ${u.youFollow ? 'following' : ''}" onclick="toggleUserFollowFromSearch('${u.id}')">${u.youFollow ? 'Following' : (u.followsYou ? '+ Follow Back' : '+ Follow')}</button>`;
+        return `<div class="viewer-row"><div style="display:flex;gap:10px;align-items:center;cursor:pointer;" onclick="openUserPublicProfile('${u.id}')">${avatarHtml(u, 34)}<div><b>${escapeHtml(u.handle)}</b><div style="font-size:11px;color:#c4b5fd;">${escapeHtml(u.name)} • Tap for Profile</div></div></div>${btn}</div>`;
+      }).join('');
+      if (!list.length && !term) {
+        html += '<div style="text-align:center;padding:16px;color:#c4b5fd;font-size:12px;">Doosre phone par bhi ID login karein — sabhi real users yahan dikhenge!</div>';
+      }
+      box.innerHTML = html || '<div style="text-align:center;padding:18px;color:#c4b5fd;font-size:12px;">Koi User ID nahi mili!</div>';
+    };
+
+    window.renderDMUsers = function () {
+      const box = document.getElementById('dm-list-box'); if (!box) return;
+      if (!state.usersList.length) {
+        box.innerHTML = '<div class="card-box" style="text-align:center;color:#c4b5fd;font-size:12px;">Abhi doosre real users nahi dikh rahe. Doosre phone se login karein aur 🔍 Search se Follow karein!</div>';
+        return;
+      }
+      box.innerHTML = state.usersList.map(u => {
+        const mutual = u.youFollow && u.followsYou;
+        let btn = mutual
+          ? `<div style="display:flex;gap:6px;align-items:center;"><button class="follow-btn following" onclick="toggleUserFollow('${u.id}')">Friends ✓</button><button class="follow-btn" style="background:linear-gradient(90deg,#facc15,#eab308);color:#2e1065;font-weight:800;" onclick="openChatWithUser('${u.id}')">💬 Message</button></div>`
+          : (u.youFollow && !u.followsYou)
+            ? `<div style="display:flex;gap:6px;align-items:center;"><span class="msg-lock-tag">🔒 No Follow Back</span><button class="follow-btn following" onclick="toggleUserFollow('${u.id}')">Following</button></div>`
+            : `<div style="display:flex;gap:6px;align-items:center;"><span class="msg-lock-tag">🔒 Follow back to msg</span><button class="follow-btn" onclick="toggleUserFollow('${u.id}')">+ Follow Back</button></div>`;
+        const sub = mutual ? '<span style="color:#4ade80;">✓ Mutual Follow • Message Unlocked</span>' : (u.followsYou ? '<span style="color:#fde047;">Follows you • Follow back karein</span>' : '<span style="color:#c4b5fd;">Tap profile to view</span>');
+        return `<div class="card-box" style="padding:11px 12px;margin-bottom:8px;"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;"><div style="display:flex;align-items:center;gap:9px;min-width:0;cursor:pointer;" onclick="openUserPublicProfile('${u.id}')">${avatarHtml(u, 38)}<div><div style="font-size:13px;font-weight:800;">${escapeHtml(u.handle)}</div><div style="font-size:10.5px;">${sub}</div></div></div>${btn}</div></div>`;
+      }).join('');
+    };
+
+    window.toggleUserFollow = async function (targetUid) {
+      const myUid = auth.currentUser ? auth.currentUser.uid : '';
+      const u = state.usersList.find(x => x.id === targetUid);
+      if (!myUid || !u) return;
+      const fRef = doc(db, 'follows', myUid + '_' + targetUid);
+      try {
+        if (u.youFollow) {
+          await deleteDoc(fRef);
+          showToast(`Unfollowed ${u.handle}`);
+        } else {
+          await setDoc(fRef, { fromUid: myUid, toUid: targetUid, createdAt: Date.now() });
+          await addDoc(collection(db, 'notifications'), {
+            toUid: targetUid,
+            fromUid: myUid,
+            type: 'follow',
+            text: `➕ <b>${escapeHtml(state.profile.handle)}</b> ne aapko follow kiya`,
+            unread: true,
+            createdAt: Date.now()
+          });
+          showToast(u.followsYou ? `🤝 Mutual Follow! Ab ${u.handle} ko Message karein!` : `✓ Following ${u.handle}`);
+        }
+      } catch (e) { showToast('⚠️ Follow error: ' + (e.message || e)); }
+    };
+
+    window.renderChatModal = function () {
+      const u = state.usersList.find(x => x.id === state.activeChatUserId); if (!u) return;
+      const msgs = u.messages.length
+        ? u.messages.map(m => `<div class="ai-bubble ${m.from === 'me' ? 'user' : 'bot'}">${escapeHtml(m.text)}</div>`).join('')
+        : '<div style="text-align:center;color:#c4b5fd;font-size:12px;margin-top:40px;">Hi bolein! 👋</div>';
+      document.getElementById('modal-content').innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <div style="display:flex;align-items:center;gap:8px;cursor:pointer;" onclick="openUserPublicProfile('${u.id}')">${avatarHtml(u, 34)}<div><div style="font-size:14px;font-weight:800;">${escapeHtml(u.handle)}</div><div style="font-size:10.5px;color:#4ade80;">✓ Mutual Follow • Live Chat</div></div></div>
+          <button class="icon-btn" onclick="state.activeChatUserId=null;closeModal()">✕</button>
+        </div>
+        <div class="ai-messages" id="dm-chat-msgs">${msgs}</div>
+        <div class="live-input-row"><input class="live-input" id="dm-msg-input" placeholder="Message likhein..." onkeydown="if(event.key==='Enter') sendDirectMessage()" /><button class="send-gift-btn" onclick="sendDirectMessage()">Send ➤</button></div>`;
+      document.getElementById('modal-backdrop').classList.add('active');
+      const b = document.getElementById('dm-chat-msgs'); if (b) b.scrollTop = b.scrollHeight;
+    };
+
+    window.sendDirectMessage = async function () {
+      const inp = document.getElementById('dm-msg-input'), txt = inp ? inp.value.trim() : '';
+      const myUid = auth.currentUser ? auth.currentUser.uid : '';
+      const u = state.usersList.find(x => x.id === state.activeChatUserId);
+      if (!txt || !myUid || !u || !(u.youFollow && u.followsYou)) return;
+      inp.value = '';
+      try {
+        await addDoc(collection(db, 'messages'), { fromUid: myUid, toUid: u.id, text: txt, createdAt: Date.now() });
+      } catch (e) { showToast('⚠️ Message error: ' + (e.message || e)); }
+    };
+
+    window.renderNotifications = function () {
+      updateNotifBadge();
+      const box = document.getElementById('bell-notif-list-box'); if (!box) return;
+      if (!state.notifications.length) {
+        box.innerHTML = '<div class="card-box" style="text-align:center;color:#c4b5fd;font-size:12px;">Abhi koi notification nahi hai. Jab koi Like, Follow ya Comment karega tab yahan dikhega!</div>';
+        return;
+      }
+      box.innerHTML = state.notifications.map(n => `
+        <div class="notif-card ${n.unread ? 'unread' : ''}" onclick="markOneNotifRead('${n.id}')">
+          <div class="notif-icon">${n.icon}</div>
+          <div style="flex:1;"><div style="font-size:12.5px;line-height:1.35;color:#f3e8ff;">${n.text}</div><div style="font-size:10.5px;color:#a78bfa;margin-top:3px;">${escapeHtml(n.time || '')} ${n.unread ? '• <b style="color:var(--gold);">New</b>' : ''}</div></div>
+        </div>`).join('');
+    };
+
+    window.markOneNotifRead = async function (id) {
+      const n = state.notifications.find(x => String(x.id) === String(id));
+      if (n) n.unread = false;
+      window.renderNotifications();
+      try { await updateDoc(doc(db, 'notifications', String(id)), { unread: false }); } catch {}
+    };
+
+    window.markAllNotifsRead = async function () {
+      const unreadIds = state.notifications.filter(n => n.unread).map(n => String(n.id));
+      state.notifications.forEach(n => n.unread = false);
+      window.renderNotifications();
+      unreadIds.forEach(id => { updateDoc(doc(db, 'notifications', id), { unread: false }).catch(() => {}); });
+      showToast('✓ All notifications read');
+    };
+
+    const _origSaveProf = window.saveProfileChanges;
+    window.saveProfileChanges = function (...args) {
+      const r = _origSaveProf ? _origSaveProf.apply(this, args) : undefined;
+      window.syncMyPublicProfile();
+      return r;
+    };
+    const _origDpUpload = window.handleDpUpload;
+    window.handleDpUpload = function (e) {
+      if (_origDpUpload) _origDpUpload(e);
+      setTimeout(() => window.syncMyPublicProfile(), 400);
+    };
+    const _origLogout = window.logoutToLogin;
+    window.logoutToLogin = async function (...args) {
+      clearRealtimeSubs();
+      state.usersList = [];
+      state.notifications = [];
+      state.activeChatUserId = null;
+      if (_origLogout) return _origLogout.apply(this, args);
+    };
+
+    onAuthStateChanged(auth, (user) => {
+      clearRealtimeSubs();
+      if (!user) return;
+      setTimeout(() => window.syncMyPublicProfile(), 1200);
+
+      _unsubs.push(onSnapshot(collection(db, 'publicProfiles'), snap => {
+        _publicUsers = [];
+        snap.forEach(d => _publicUsers.push(d.data()));
+        rebuildUsersAndStats();
+      }));
+      _unsubs.push(onSnapshot(collection(db, 'follows'), snap => {
+        _followsDocs = [];
+        snap.forEach(d => _followsDocs.push(d.data()));
+        rebuildUsersAndStats();
+      }));
+      _unsubs.push(onSnapshot(query(collection(db, 'messages'), where('fromUid', '==', user.uid)), snap => {
+        _sentMsgs = [];
+        snap.forEach(d => _sentMsgs.push(d.data()));
+        rebuildUsersAndStats();
+      }));
+      _unsubs.push(onSnapshot(query(collection(db, 'messages'), where('toUid', '==', user.uid)), snap => {
+        _recvMsgs = [];
+        snap.forEach(d => _recvMsgs.push(d.data()));
+        rebuildUsersAndStats();
+      }));
+      _unsubs.push(onSnapshot(query(collection(db, 'notifications'), where('toUid', '==', user.uid)), snap => {
+        _myNotifs = [];
+        snap.forEach(d => {
+          const nd = d.data();
+          const icon = nd.type === 'like' ? '❤️' : nd.type === 'comment' ? '💬' : '➕';
+          const tm = nd.createdAt ? new Date(nd.createdAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : '';
+          _myNotifs.push({ id: d.id, type: nd.type, icon, text: nd.text || '', time: tm, unread: !!nd.unread, createdAt: nd.createdAt || 0 });
+        });
+        _myNotifs.sort((a, b) => b.createdAt - a.createdAt);
+        state.notifications = _myNotifs;
+        window.renderNotifications();
+      }));
+    });
+  });
 
   window.saveUserWalletToCloud = async function () {
     const u = auth.currentUser;
