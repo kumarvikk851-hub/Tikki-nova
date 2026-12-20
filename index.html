@@ -780,7 +780,7 @@ width: 100%; max-width: 410px; height: 100vh; height: 100dvh; max-height: 850px;
       </div>
       <div style="display:flex; justify-content:space-around; margin-bottom:12px;" class="card-box">
         <div><div style="font-weight:800; font-size:16px; color:var(--gold);" id="prof-posts-stat">2</div><div style="font-size:11px; color:#c4b5fd;">Posts</div></div>
-        <div><div style="font-weight:800; font-size:16px;" id="prof-followers-stat">48.2K</div><div style="font-size:11px; color:#c4b5fd;">Followers</div></div>
+  <div><div style="font-weight:800; font-size:16px;" id="prof-followers-stat">0</div><div style="font-size:11px; color:#c4b5fd;">Followers</div></div>
         <div><div style="font-weight:800; font-size:16px;" id="prof-following-stat">2</div><div style="font-size:11px; color:#c4b5fd;">Following</div></div>
         <div><div style="font-weight:800; font-size:16px; color:#67e8f9;" id="saved-count-stat">0</div><div style="font-size:11px; color:#c4b5fd;">Saved</div></div>
       </div>
@@ -801,6 +801,10 @@ width: 100%; max-width: 410px; height: 100vh; height: 100dvh; max-height: 850px;
         <div class="posts-grid" id="profile-posts-grid"></div>
       </div>
       <div class="card-box" style="text-align:left;"><div style="font-size:13px; font-weight:800; margin-bottom:6px;">🔖 Saved Videos</div><div id="saved-videos-list" style="font-size:12px; color:#c4b5fd;">Abhi koi video save nahi hai. Reels mein "Save" dabakar dekhein!</div></div>
+      <div class="card-box" style="text-align:left;">
+        <div style="font-size:13px; font-weight:800; margin-bottom:6px;">🪙 Coin Buy History</div>
+        <div id="coin-buy-history-list" style="font-size:12px; color:#c4b5fd;">Abhi koi coin purchase nahi hai.</div>
+      </div>
       <div class="card-box" style="text-align:left;">
         <div style="font-size:13px; font-weight:800; margin-bottom:8px;">🛡️ Account, Safety & Legal (Play Store)</div>
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
@@ -1734,6 +1738,7 @@ async function processUpiPurchase() {
             state.coins += addedCoins;
             updateAllCoinsUI();
             if (window.saveUserWalletToCloud) window.saveUserWalletToCloud();
+            if (window.saveCoinPurchaseToCloud) window.saveCoinPurchaseToCloud(addedCoins, Number(data.amount ? data.amount / 100 : state.selectedPack.price), response.razorpay_payment_id);
             showToast(`✅ Payment Verified! +${addedCoins} Coins Added`);
           } catch (vErr) {
             alert('Verify Error: ' + (vErr.message || vErr));
@@ -3426,6 +3431,464 @@ function addNotification(type, htmlText) {
     if (typeof _origQuickGiftMagic === 'function') _origQuickGiftMagic(n, e, c);
     if (hadCoins) playMagicGiftEffect(e, n, c);
   };
+  // === KAAM 1B: 0 POSTS / 0 FOLLOWING + PROFILE VIDEO SOUND ON ===
+  state.userPosts = [];
+  state.usersList.forEach(u => { u.youFollow = false; });
+  if (document.getElementById('prof-followers-stat')) document.getElementById('prof-followers-stat').textContent = '0';
+  renderProfilePosts();
+  updateFollowingStat();
+
+  function openPostPreview(startId) {
+    let ov = document.getElementById('overlay-profile-posts');
+    if (!ov) {
+      ov = document.createElement('div');
+      ov.id = 'overlay-profile-posts';
+      ov.className = 'full-posts-overlay';
+      document.querySelector('.app-shell').appendChild(ov);
+    }
+    const list = state.postFilter === 'all' ? state.userPosts : state.userPosts.filter(p => p.type === state.postFilter);
+    const posts = list.length ? list : state.userPosts;
+    if (!posts.length) { showToast('Abhi koi post nahi hai'); return; }
+    const slides = posts.map(p => {
+      const flt = p.filter || 'none';
+      const media = p.mediaUrl
+        ? (p.type === 'photo'
+            ? `<img src="${p.mediaUrl}" alt="Post" style="filter:${flt};" />`
+            : `<video src="${p.mediaUrl}" loop playsinline style="filter:${flt};" onclick="this.muted=!this.muted;showToast(this.muted?'🔇 Muted':'🔊 Sound On')"></video>`)
+        : `<div style="text-align:center;"><div style="font-size:96px;">${p.emoji}</div></div>`;
+      return `
+        <div class="full-post-slide" id="fps-${p.id}" data-pid="${p.id}">
+          ${media}
+          <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,0.4) 0%,transparent 22%,transparent 62%,rgba(0,0,0,0.82) 100%);pointer-events:none;"></div>
+          <div class="reels-right-rail" style="bottom:28px;">
+            <div class="reels-action" onclick="toggleFullPostLike(${p.id})"><span id="fpli-${p.id}" style="font-size:22px;">${p.likedByMe ? '❤️' : '🤍'}</span><span id="fpl-${p.id}">${escapeHtml(p.likes ?? 0)}</span></div>
+            <div class="reels-action" onclick="openCommentsSheet()"><span style="font-size:22px;">💬</span><span>${escapeHtml(p.comments ?? 0)}</span></div>
+            <div class="reels-action" onclick="openShareSheet()"><span style="font-size:22px;">↗️</span><span>${escapeHtml(p.shares ?? 0)}</span></div>
+            <div class="reels-action" onclick="toggleFullPostSave(${p.id})"><span style="font-size:22px;">🔖</span><span id="fpsv-${p.id}">${escapeHtml(p.saves ?? 0)}</span></div>
+            <div class="reels-action"><span style="font-size:22px;">👁️</span><span id="fpv-${p.id}">${escapeHtml(p.views ?? 1)}</span></div>
+          </div>
+          <div style="position:absolute;left:16px;right:74px;bottom:24px;z-index:4;">
+            <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
+              <span style="font-weight:800;font-size:15px;">${escapeHtml(state.profile.handle)}</span>
+              <span style="background:rgba(147,51,234,0.85);padding:2px 8px;border-radius:10px;font-size:11px;font-weight:700;">${p.type === 'photo' ? '📸 Photo' : '🎬 Video'}</span>
+            </div>
+            <div style="font-size:13.5px;color:#f3e8ff;margin-bottom:6px;">${escapeHtml(p.caption)}</div>
+            <div style="font-size:12px;color:#fde047;font-weight:700;">👁️ <span id="fpv2-${p.id}">${escapeHtml(p.views ?? 1)}</span> Views</div>
+          </div>
+        </div>`;
+    }).join('');
+    ov.innerHTML = `
+      <div style="position:absolute;top:12px;left:14px;right:14px;z-index:10;display:flex;justify-content:space-between;align-items:center;">
+        <span style="background:rgba(0,0,0,0.6);padding:5px 12px;border-radius:16px;font-size:12.5px;font-weight:800;">My Posts (${posts.length})</span>
+        <button class="icon-btn" style="background:rgba(0,0,0,0.65);" onclick="closeFullPosts()">✕</button>
+      </div>
+      <div class="full-posts-scroller" id="full-posts-scroller">${slides}</div>`;
+    ov.classList.add('active');
+    const scroller = document.getElementById('full-posts-scroller');
+    const target = document.getElementById('fps-' + startId);
+    if (target) target.scrollIntoView({ behavior: 'auto' });
+
+    const firstVid = target ? target.querySelector('video') : null;
+    if (firstVid) { firstVid.muted = false; firstVid.play().catch(() => { firstVid.muted = true; firstVid.play().catch(() => {}); }); }
+
+    if (window._postObs) { window._postObs.disconnect(); window._postObs = null; }
+    if (scroller && window.IntersectionObserver) {
+      window._postObs = new IntersectionObserver(entries => {
+        entries.forEach(en => {
+          const vid = en.target.querySelector('video');
+          if (en.isIntersecting) {
+            if (vid) { vid.muted = false; vid.play().catch(() => { vid.muted = true; vid.play().catch(() => {}); }); }
+            const pid = Number(en.target.dataset.pid);
+            const post = state.userPosts.find(x => x.id === pid);
+            if (post && typeof post.views === 'number') {
+              post.views += 1;
+              const v1 = document.getElementById('fpv-' + pid), v2 = document.getElementById('fpv2-' + pid);
+              if (v1) v1.textContent = post.views;
+              if (v2) v2.textContent = post.views;
+            }
+          } else if (vid) { vid.pause(); }
+        });
+      }, { root: scroller, threshold: 0.7 });
+      ov.querySelectorAll('.full-post-slide').forEach(sl => window._postObs.observe(sl));
+    }
+  }
+
+  // === KAAM 2: LIVE SCREEN MEIN SIRF 1 FILTER BUTTON ===
+  const _origOpenLiveForFilter = window.openLiveScreen;
+  window.openLiveScreen = function (isHost) {
+    if (typeof _origOpenLiveForFilter === 'function') _origOpenLiveForFilter(isHost);
+    const bar = document.getElementById('live-filter-bar');
+    if (bar && isHost === true) {
+      bar.style.display = 'block';
+      bar.innerHTML = `
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button class="t-chip active" onclick="toggleLiveFilterTray()">✨ Filters ▾</button>
+          <button class="t-chip" onclick="flipLiveCamera()">🔄 Flip</button>
+        </div>
+        <div class="tool-chips" id="live-filters-tray" style="display:none;margin-top:6px;margin-bottom:0;">
+          <div class="t-chip active" onclick="setLiveFilter(this,'none')">✨ Normal</div>
+          <div class="t-chip" onclick="setLiveFilter(this,'hue-rotate(280deg) saturate(1.8)')">💜 Neon</div>
+          <div class="t-chip" onclick="setLiveFilter(this,'sepia(0.5) saturate(1.6)')">🌟 Gold</div>
+          <div class="t-chip" onclick="setLiveFilter(this,'contrast(1.3) grayscale(1)')">🎬 B&W</div>
+          <div class="t-chip" onclick="setLiveFilter(this,'contrast(1.25) saturate(1.6) brightness(1.05)')">🔥 Warm</div>
+        </div>`;
+    }
+  };
+  function toggleLiveFilterTray() {
+    const tr = document.getElementById('live-filters-tray');
+    if (tr) tr.style.display = tr.style.display === 'none' ? 'flex' : 'none';
+  }
+
+  // === KAAM 4: KISI BHI USER ID KO BLOCK & REPORT KARNA ===
+  state.blockedUsers = [];
+  try { state.blockedUsers = JSON.parse(localStorage.getItem('tikki_blocked_users') || '[]'); } catch { state.blockedUsers = []; }
+  function saveBlockedUsers() { try { localStorage.setItem('tikki_blocked_users', JSON.stringify(state.blockedUsers)); } catch {} }
+  function isUserBlocked(uid) { return state.blockedUsers.includes(uid); }
+
+  function blockUserById(uid) {
+    const u = state.usersList.find(x => x.id === uid); if (!u) return;
+    if (!state.blockedUsers.includes(uid)) state.blockedUsers.push(uid);
+    u.youFollow = false;
+    saveBlockedUsers(); renderDMUsers(); updateFollowingStat();
+    const si = document.getElementById('user-search-inp'); if (si) renderSearchResults(si.value);
+    if (uid === 'riya') { const fc = document.querySelector('#screen-home .feed-card'); if (fc) fc.style.display = 'none'; }
+    showToast(`🚫 ${u.handle} Blocked!`);
+  }
+  function unblockUserById(uid) {
+    state.blockedUsers = state.blockedUsers.filter(x => x !== uid);
+    saveBlockedUsers(); renderDMUsers();
+    if (uid === 'riya') { const fc = document.querySelector('#screen-home .feed-card'); if (fc) fc.style.display = 'block'; }
+    openBlockedUsersModal(); showToast('✅ User Unblocked!');
+  }
+  function reportUserById(uid) {
+    const u = state.usersList.find(x => x.id === uid), label = u ? u.handle : uid;
+    document.getElementById('modal-content').innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <span style="font-size:15px;font-weight:800;color:#fca5a5;">🚩 Report ${escapeHtml(label)}</span>
+        <button class="icon-btn" onclick="closeModal()">✕</button>
+      </div>
+      <select class="input-field" id="rep-user-reason">
+        <option value="Fake Account / Spam">Fake Account / Spam</option>
+        <option value="Abuse / Harassment">Abuse / Harassment</option>
+        <option value="Inappropriate Content">Inappropriate Content</option>
+        <option value="Scam / Fraud">Scam / Fraud</option>
+      </select>
+      <button class="gold-btn" style="margin-bottom:8px;" onclick="showToast('✅ Report submitted against ${escapeHtml(label)}');closeModal();">🚩 Submit Report</button>
+      <button class="primary-btn" style="background:#ef4444;" onclick="blockUserById('${uid}');closeModal();">🚫 Report & Block</button>`;
+    document.getElementById('modal-backdrop').classList.add('active');
+  }
+  function openBlockedUsersModal() {
+    const list = state.usersList.filter(u => isUserBlocked(u.id));
+    const rows = list.length
+      ? list.map(u => `<div class="viewer-row"><div style="display:flex;gap:8px;align-items:center;"><div class="mini-avatar">${u.avatar}</div><b>${escapeHtml(u.handle)}</b></div><button class="follow-btn" onclick="unblockUserById('${u.id}')">Unblock</button></div>`).join('')
+      : '<div style="text-align:center;padding:18px;color:#c4b5fd;font-size:12px;">Koi user block nahi hai.</div>';
+    document.getElementById('modal-content').innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;"><span style="font-size:15px;font-weight:800;">🚫 Blocked Users (${list.length})</span><button class="icon-btn" onclick="closeModal()">✕</button></div>${rows}`;
+    document.getElementById('modal-backdrop').classList.add('active');
+  }
+
+  function renderDMUsers() {
+    updateFollowingStat();
+    const box = document.getElementById('dm-list-box'); if (!box) return;
+    const activeUsers = state.usersList.filter(u => !isUserBlocked(u.id));
+    box.innerHTML = activeUsers.length ? activeUsers.map(u => {
+      const mutual = u.youFollow && u.followsYou;
+      let btn = mutual
+        ? `<div style="display:flex;gap:5px;align-items:center;"><button class="follow-btn" style="background:linear-gradient(90deg,#facc15,#eab308);color:#2e1065;font-weight:800;" onclick="openChatWithUser('${u.id}')">💬</button><button class="follow-btn" style="background:#230c4a;padding:4px 8px;" onclick="reportUserById('${u.id}')">🚩</button><button class="follow-btn" style="background:rgba(239,68,68,0.25);padding:4px 8px;" onclick="blockUserById('${u.id}')">🚫</button></div>`
+        : `<div style="display:flex;gap:5px;align-items:center;"><button class="follow-btn ${u.youFollow?'following':''}" onclick="toggleUserFollow('${u.id}')">${u.youFollow?'Following':'+ Follow'}</button><button class="follow-btn" style="background:#230c4a;padding:4px 8px;" onclick="reportUserById('${u.id}')">🚩</button><button class="follow-btn" style="background:rgba(239,68,68,0.25);padding:4px 8px;" onclick="blockUserById('${u.id}')">🚫</button></div>`;
+      const sub = mutual ? '<span style="color:#4ade80;">✓ Mutual • Message Unlocked</span>' : (u.followsYou ? '<span style="color:#fde047;">Follows you</span>' : '<span style="color:#c4b5fd;">🔒 No Follow Back</span>');
+      return `<div class="card-box" style="padding:11px 12px;margin-bottom:8px;"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;"><div style="display:flex;align-items:center;gap:9px;min-width:0;"><div class="mini-avatar" style="width:38px;height:38px;font-size:18px;">${u.avatar}</div><div><div style="font-size:13px;font-weight:800;">${escapeHtml(u.handle)}</div><div style="font-size:10.5px;">${sub}</div></div></div>${btn}</div></div>`;
+    }).join('') : '<div class="card-box" style="text-align:center;color:#c4b5fd;font-size:12px;">Sabhi users blocked hain.</div>';
+  }
+
+  function renderSearchResults(q) {
+    const box = document.getElementById('user-search-results'); if (!box) return;
+    const term = (q || '').trim().toLowerCase().replace(/^@/, '');
+    const list = state.usersList.filter(u => !isUserBlocked(u.id) && (!term || u.handle.toLowerCase().includes(term) || u.name.toLowerCase().includes(term)));
+    let html = '';
+    if (!term || state.profile.handle.toLowerCase().includes(term) || state.profile.name.toLowerCase().includes(term)) {
+      html += `<div class="viewer-row"><div style="display:flex;gap:10px;align-items:center;"><div class="mini-avatar">👤</div><div><b>${escapeHtml(state.profile.handle)}</b> (You)<div style="font-size:11px;color:#c4b5fd;">${escapeHtml(state.profile.name)}</div></div></div><button class="follow-btn" onclick="closeModal();switchTab('profile')">Profile</button></div>`;
+    }
+    html += list.map(u => {
+      const mutual = u.youFollow && u.followsYou;
+      const btn = mutual
+        ? `<button class="follow-btn" style="background:linear-gradient(90deg,#facc15,#eab308);color:#2e1065;font-weight:800;" onclick="openChatWithUser('${u.id}')">💬</button>`
+        : `<button class="follow-btn ${u.youFollow?'following':''}" onclick="toggleUserFollowFromSearch('${u.id}')">${u.youFollow ? 'Following' : (u.followsYou ? '+ Follow Back' : '+ Follow')}</button>`;
+      return `<div class="viewer-row"><div style="display:flex;gap:10px;align-items:center;"><div class="mini-avatar">${u.avatar}</div><div><b>${escapeHtml(u.handle)}</b><div style="font-size:11px;color:#c4b5fd;">${escapeHtml(u.name)}</div></div></div><div style="display:flex;gap:4px;align-items:center;">${btn}<button class="follow-btn" style="background:#230c4a;padding:4px 7px;" onclick="reportUserById('${u.id}')">🚩</button><button class="follow-btn" style="background:rgba(239,68,68,0.25);padding:4px 7px;" onclick="blockUserById('${u.id}')">🚫</button></div></div>`;
+    }).join('');
+    box.innerHTML = html || '<div style="text-align:center;padding:18px;color:#c4b5fd;font-size:12px;">Koi User ID nahi mili!</div>';
+  }
+  // === PROFILE BLOCKED LIST BUTTON ===
+  (function addBlockedBtnToProfile() {
+    const delBtn = document.querySelector('#screen-profile button[onclick="openDeleteAccountModal()"]');
+    if (delBtn && !document.getElementById('prof-blocked-btn')) {
+      const b = document.createElement('button');
+      b.id = 'prof-blocked-btn';
+      b.className = 'follow-btn';
+      b.style.cssText = 'width:100%;margin-top:8px;padding:8px;font-size:11.5px;background:#230c4a;border-color:#a855f7;color:#e9d5ff;';
+      b.textContent = '🚫 Blocked Users List';
+      b.onclick = openBlockedUsersModal;
+      delBtn.parentElement.insertBefore(b, delBtn);
+    }
+  })();
+
+  // === KAAM 3: CLEAN SHOOT & EDIT + VIDEO TRIM + STORY CLEAN UI ===
+  state.reelEdit.trimStart = 0;
+  state.reelEdit.trimEnd = 0;
+  state.reelEdit.emoji = '';
+
+  function openGalleryChoice(isStory) {
+    document.getElementById('modal-content').innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+        <span style="font-size:15px;font-weight:800;">📁 Gallery se Chunein</span>
+        <button class="icon-btn" onclick="closeModal()">✕</button>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <label class="pack-card" style="cursor:pointer;">
+          <div style="font-size:28px;">🖼️</div>
+          <div style="font-size:13px;font-weight:800;margin-top:4px;">Photo</div>
+          <input type="file" accept="image/*" style="display:none;" onchange="closeModal();${isStory ? 'handleStoryMedia(event)' : 'handleReelGallery(event)'}" />
+        </label>
+        <label class="pack-card" style="cursor:pointer;">
+          <div style="font-size:28px;">🎬</div>
+          <div style="font-size:13px;font-weight:800;margin-top:4px;">Video</div>
+          <input type="file" accept="video/*" style="display:none;" onchange="closeModal();${isStory ? 'handleStoryMedia(event)' : 'handleReelGallery(event)'}" />
+        </label>
+      </div>`;
+    document.getElementById('modal-backdrop').classList.add('active');
+  }
+
+  function renderStudioTools(stage) {
+    const bar = document.querySelector('#overlay-video-studio .studio-tools-bar');
+    if (!bar) return;
+    if (stage === 'edit') {
+      const isVid = state.reelEdit.mediaType === 'video';
+      const gv = document.getElementById('gallery-video-el');
+      const maxDur = (gv && gv.duration && isFinite(gv.duration)) ? Math.max(1, Math.floor(gv.duration)) : 30;
+      if (!state.reelEdit.trimEnd || state.reelEdit.trimEnd > maxDur) state.reelEdit.trimEnd = maxDur;
+      bar.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <button class="t-chip" onclick="renderStudioTools('shoot');startCameraPreview();">‹ Camera</button>
+          <span style="font-size:12px;font-weight:800;color:var(--gold);">✏️ Edit ${isVid ? 'Video' : 'Photo'}</span>
+          <button class="t-chip" onclick="openGalleryChoice(false)">📁 Gallery</button>
+        </div>
+        <div class="tool-chips" style="margin-bottom:8px;">
+          ${isVid ? `<button class="t-chip" onclick="toggleEditPanel('trim')">✂️ Trim</button>` : ''}
+          <button class="t-chip" onclick="toggleEditPanel('filter')">✨ Filter</button>
+          <button class="t-chip" onclick="toggleEditPanel('music')">🎵 Music</button>
+          <button class="t-chip" onclick="toggleEditPanel('emoji')">😀 Emoji</button>
+          <button class="t-chip" onclick="toggleEditPanel('text')">Aa Text</button>
+        </div>
+        <div id="edit-sub-panel"></div>`;
+    } else {
+      bar.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:6px;">
+          <button class="t-chip" onclick="openGalleryChoice(false)">📁 Gallery</button>
+          <div style="display:flex;gap:6px;">
+            <button class="t-chip ${state.studioMode==='video'?'active':''}" id="mode-video-btn" onclick="setCaptureMode('video')">🎬 Video</button>
+            <button class="t-chip ${state.studioMode==='photo'?'active':''}" id="mode-photo-btn" onclick="setCaptureMode('photo')">📸 Photo</button>
+          </div>
+          <button class="t-chip" id="flip-cam-btn" onclick="flipStudioCamera()">🔄 Flip</button>
+        </div>
+        <div style="display:flex;justify-content:space-around;align-items:center;margin-bottom:6px;">
+          <button class="t-chip" onclick="toggleEditPanel('music', true)">🎵 Music</button>
+          <button class="rec-btn" id="rec-btn" onclick="handleStudioShutter()">${state.studioMode==='photo'?'📸':'REC'}</button>
+          <button class="t-chip" onclick="toggleEditPanel('filter', true)">✨ Filter</button>
+        </div>
+        <div id="edit-sub-panel"></div>`;
+    }
+  }
+
+  function toggleEditPanel(panel, isShoot) {
+    const box = document.getElementById('edit-sub-panel'); if (!box) return;
+    if (box.dataset.open === panel) { box.innerHTML = ''; box.dataset.open = ''; return; }
+    box.dataset.open = panel;
+    if (panel === 'trim') {
+      const gv = document.getElementById('gallery-video-el');
+      const dur = (gv && gv.duration && isFinite(gv.duration)) ? Math.max(2, Math.floor(gv.duration)) : 30;
+      box.innerHTML = `
+        <div class="card-box" style="padding:10px;margin-bottom:0;">
+          <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--gold);font-weight:700;margin-bottom:6px;">
+            <span>✂️ Video Time Cut</span><span id="trim-lbl">${state.reelEdit.trimStart}s – ${state.reelEdit.trimEnd}s</span>
+          </div>
+          <div style="font-size:11px;color:#d8b4fe;">Start: <input type="range" min="0" max="${dur - 1}" value="${state.reelEdit.trimStart}" style="width:75%;" oninput="updateVideoTrim(this.value, null)" /></div>
+          <div style="font-size:11px;color:#d8b4fe;margin-top:4px;">End: &nbsp;<input type="range" min="1" max="${dur}" value="${state.reelEdit.trimEnd}" style="width:75%;" oninput="updateVideoTrim(null, this.value)" /></div>
+        </div>`;
+    } else if (panel === 'filter') {
+      box.innerHTML = `<div class="tool-chips" style="margin-bottom:0;"><div class="t-chip" onclick="setReelFilter(this,'none')">✨ Normal</div><div class="t-chip" onclick="setReelFilter(this,'hue-rotate(280deg) saturate(1.8)')">💜 Neon</div><div class="t-chip" onclick="setReelFilter(this,'sepia(0.5) saturate(1.6)')">🌟 Gold</div><div class="t-chip" onclick="setReelFilter(this,'contrast(1.3) grayscale(1)')">🎬 B&W</div><div class="t-chip" onclick="setReelFilter(this,'contrast(1.25) saturate(1.6)')">🔥 Warm</div></div>`;
+    } else if (panel === 'music') {
+      box.innerHTML = `<div class="tool-chips" style="margin-bottom:0;"><div class="t-chip" onclick="setReelMusic(this,'Original Sound - Tikki Nova')">🎵 Original</div><div class="t-chip" onclick="setReelMusic(this,'Punjabi Bass Drop 🔊')">🎵 Punjabi Bass</div><div class="t-chip" onclick="setReelMusic(this,'Bollywood Remix 💃')">🎵 Remix</div><div class="t-chip" onclick="setReelMusic(this,'Romantic Lo-Fi 💜')">🎵 Lo-Fi</div></div>`;
+    } else if (panel === 'emoji') {
+      box.innerHTML = `<div class="tool-chips" style="margin-bottom:0;"><div class="t-chip" onclick="setReelEmoji('')">❌</div><div class="t-chip" onclick="setReelEmoji('😍')">😍</div><div class="t-chip" onclick="setReelEmoji('🔥')">🔥</div><div class="t-chip" onclick="setReelEmoji('👑')">👑</div><div class="t-chip" onclick="setReelEmoji('💃')">💃</div><div class="t-chip" onclick="setReelEmoji('❤️')">❤️</div></div>`;
+    } else if (panel === 'text') {
+      box.innerHTML = `<input class="input-field" id="reel-edit-caption" style="margin-bottom:0;padding:8px 10px;font-size:12px;" value="${escapeHtml(state.reelEdit.caption || '')}" placeholder="Text ya Caption likhein..." oninput="state.reelEdit.caption=this.value;const t=document.getElementById('reel-text-preview');t.textContent=this.value;t.style.display=this.value.trim()?'block':'none';" />`;
+    }
+  }
+
+  function updateVideoTrim(s, e) {
+    if (s !== null) state.reelEdit.trimStart = Math.min(Number(s), Math.max(0, state.reelEdit.trimEnd - 1));
+    if (e !== null) state.reelEdit.trimEnd = Math.max(Number(e), state.reelEdit.trimStart + 1);
+    const lbl = document.getElementById('trim-lbl');
+    if (lbl) lbl.textContent = `${state.reelEdit.trimStart}s – ${state.reelEdit.trimEnd}s`;
+    const gv = document.getElementById('gallery-video-el');
+    if (gv && s !== null) gv.currentTime = state.reelEdit.trimStart;
+  }
+
+  function setReelEmoji(em) {
+    state.reelEdit.emoji = em;
+    let el = document.getElementById('reel-emoji-preview');
+    const c = document.getElementById('video-studio-canvas');
+    if (!el && c) {
+      el = document.createElement('div');
+      el.id = 'reel-emoji-preview';
+      el.style.cssText = 'position:relative;z-index:5;font-size:48px;margin-bottom:8px;';
+      c.appendChild(el);
+    }
+    if (el) { el.textContent = em; el.style.display = em ? 'block' : 'none'; }
+  }
+
+  window.openVideoStudio = function (triggerGallery) {
+    state.reelEdit = { music: 'Original Sound - Tikki Nova', filter: 'none', recording: false, timer: null, sec: 0, mediaUrl: '', mediaType: '', mediaRecorder: null, chunks: [], filterBaked: false, trimStart: 0, trimEnd: 0, caption: '', emoji: '' };
+    const gv = document.getElementById('gallery-video-el'); if (gv) { gv.pause(); gv.src = ''; gv.style.display = 'none'; }
+    const gi = document.getElementById('gallery-img-el'); if (gi) { gi.src = ''; gi.style.display = 'none'; }
+    const tp = document.getElementById('reel-text-preview'); if (tp) { tp.textContent = ''; tp.style.display = 'none'; }
+    const ep = document.getElementById('reel-emoji-preview'); if (ep) ep.style.display = 'none';
+    document.getElementById('overlay-video-studio').classList.add('active');
+    renderStudioTools('shoot');
+    if (triggerGallery) openGalleryChoice(false);
+    else startCameraPreview();
+  };
+
+  window.handleReelGallery = function (e) {
+    const f = e.target.files[0]; if (!f) return;
+    const camV = document.getElementById('camera-video-el');
+    if (camV && camV.srcObject) { camV.srcObject.getTracks().forEach(t => t.stop()); camV.srcObject = null; }
+    if (camV) camV.style.display = 'none';
+    const gVid = document.getElementById('gallery-video-el'), gImg = document.getElementById('gallery-img-el');
+    const url = URL.createObjectURL(f);
+    state.reelEdit.mediaUrl = url; state.reelEdit.filterBaked = false;
+    document.getElementById('video-stage-fallback').style.display = 'none';
+    if (f.type.startsWith('video/')) {
+      state.reelEdit.mediaType = 'video'; gImg.style.display = 'none'; gVid.src = url; gVid.style.filter = state.reelEdit.filter; gVid.style.display = 'block';
+      gVid.onloadedmetadata = () => {
+        state.reelEdit.trimStart = 0; state.reelEdit.trimEnd = Math.max(1, Math.floor(gVid.duration || 15));
+        renderStudioTools('edit');
+      };
+      gVid.ontimeupdate = () => { if (state.reelEdit.trimEnd > state.reelEdit.trimStart && gVid.currentTime >= state.reelEdit.trimEnd) gVid.currentTime = state.reelEdit.trimStart; };
+      renderStudioTools('edit');
+    } else {
+      state.reelEdit.mediaType = 'image'; gVid.style.display = 'none'; gVid.src = ''; gImg.src = url; gImg.style.filter = state.reelEdit.filter; gImg.style.display = 'block';
+      renderStudioTools('edit');
+    }
+  };
+
+  const _origCapturePhoto = window.captureFilteredPhoto;
+  window.captureFilteredPhoto = function () {
+    if (typeof _origCapturePhoto === 'function') _origCapturePhoto();
+    if (state.reelEdit.mediaUrl) renderStudioTools('edit');
+  };
+
+  window.toggleRecordVideo = function () {
+    const b = document.getElementById('rec-btn'), camV = document.getElementById('camera-video-el');
+    if (!state.reelEdit.recording) {
+      if (!camV || !camV.srcObject) { startCameraPreview(); return; }
+      state.reelEdit.recording = true; state.reelEdit.sec = 0;
+      if (b) { b.classList.add('recording'); b.textContent = 'STOP'; }
+      if (window.MediaRecorder) {
+        state.reelEdit.chunks = [];
+        try {
+          const mr = new MediaRecorder(camV.srcObject);
+          mr.ondataavailable = ev => { if (ev.data.size > 0) state.reelEdit.chunks.push(ev.data); };
+          mr.onstop = () => {
+            const url = URL.createObjectURL(new Blob(state.reelEdit.chunks, { type: 'video/webm' }));
+            state.reelEdit.mediaUrl = url; state.reelEdit.mediaType = 'video';
+            if (camV.srcObject) { camV.srcObject.getTracks().forEach(t => t.stop()); camV.srcObject = null; }
+            camV.style.display = 'none';
+            const gv = document.getElementById('gallery-video-el');
+            gv.src = url; gv.style.filter = state.reelEdit.filter || 'none'; gv.style.display = 'block';
+            gv.onloadedmetadata = () => { state.reelEdit.trimStart = 0; state.reelEdit.trimEnd = Math.max(1, Math.floor(gv.duration || state.reelEdit.sec || 5)); renderStudioTools('edit'); };
+            gv.ontimeupdate = () => { if (state.reelEdit.trimEnd > state.reelEdit.trimStart && gv.currentTime >= state.reelEdit.trimEnd) gv.currentTime = state.reelEdit.trimStart; };
+            renderStudioTools('edit');
+          };
+          mr.start(); state.reelEdit.mediaRecorder = mr;
+        } catch {}
+      }
+      state.reelEdit.timer = setInterval(() => { state.reelEdit.sec++; showToast(`🔴 REC ${state.reelEdit.sec}s`); }, 1000);
+    } else {
+      state.reelEdit.recording = false; clearInterval(state.reelEdit.timer);
+      if (b) { b.classList.remove('recording'); b.textContent = 'REC'; }
+      if (state.reelEdit.mediaRecorder && state.reelEdit.mediaRecorder.state !== 'inactive') state.reelEdit.mediaRecorder.stop();
+      else renderStudioTools('edit');
+    }
+  };
+
+  window.publishReel = function () {
+    if (state.reelEdit.recording) { showToast('⚠️ Pehle REC stop karein!'); return; }
+    const cap = (state.reelEdit.caption || '').trim() || '#TikkiNova';
+    const flt = state.reelEdit.filterBaked ? 'none' : (state.reelEdit.filter || 'none');
+    document.getElementById('reels-creator-name').textContent = state.profile.name;
+    document.getElementById('reels-caption-txt').textContent = cap + (state.reelEdit.emoji ? ' ' + state.reelEdit.emoji : '');
+    document.getElementById('reels-music-label').textContent = '🎵 ' + state.reelEdit.music;
+    const rVid = document.getElementById('reels-user-video'), rImg = document.getElementById('reels-user-img'), rDef = document.getElementById('reels-default-stage');
+    if (state.reelEdit.mediaType === 'video' && state.reelEdit.mediaUrl) {
+      rImg.style.display = 'none'; rVid.src = state.reelEdit.mediaUrl; rVid.style.filter = flt; rVid.style.display = 'block'; rDef.style.display = 'none';
+      const ts = state.reelEdit.trimStart || 0, te = state.reelEdit.trimEnd || 0;
+      rVid.ontimeupdate = () => { if (te > ts && rVid.currentTime >= te) rVid.currentTime = ts; };
+      rVid.play().catch(() => {});
+    } else if (state.reelEdit.mediaType === 'image' && state.reelEdit.mediaUrl) {
+      rVid.style.display = 'none'; rVid.pause(); rImg.src = state.reelEdit.mediaUrl; rImg.style.filter = flt; rImg.style.display = 'block'; rDef.style.display = 'none';
+    }
+    state.reelsIsSelf = true; syncLiveBadges();
+    if (window.syncProfileDpToReels && state.profile.dpUrl) window.syncProfileDpToReels(state.profile.dpUrl);
+    addProfilePost(state.reelEdit.mediaType || 'video', cap, state.reelEdit.mediaUrl, state.reelEdit.emoji || '🎬', flt);
+    closeVideoStudio(); switchTab('reels'); showToast('🎬 Post Published!');
+  };
+
+  // === STORY CLEAN MINIMAL TOOLS (NO SPREAD BUTTONS) ===
+  function renderStoryCleanBar() {
+    const sb = document.querySelector('#overlay-story-studio .studio-tools-bar');
+    if (!sb) return;
+    sb.innerHTML = `
+      <div style="display:flex;justify-content:space-around;gap:6px;margin-bottom:6px;">
+        <button class="t-chip active" onclick="openGalleryChoice(true)">📁 Gallery</button>
+        <button class="t-chip" onclick="toggleStorySub('effect')">✨ Effect</button>
+        <button class="t-chip" onclick="toggleStorySub('music')">🎵 Music</button>
+        <button class="t-chip" onclick="toggleStorySub('emoji')">😀 Emoji</button>
+        <button class="t-chip" onclick="toggleStorySub('text')">Aa Text</button>
+      </div>
+      <div id="story-sub-panel"></div>`;
+  }
+  function toggleStorySub(p) {
+    const box = document.getElementById('story-sub-panel'); if (!box) return;
+    if (box.dataset.open === p) { box.innerHTML = ''; box.dataset.open = ''; return; }
+    box.dataset.open = p;
+    if (p === 'effect') {
+      box.innerHTML = `<div class="tool-chips" style="margin-bottom:0;"><div class="t-chip" onclick="setStoryFilter(this,'none')">✨ Normal</div><div class="t-chip" onclick="setStoryFilter(this,'saturate(1.8) hue-rotate(25deg)')">💜 Neon</div><div class="t-chip" onclick="setStoryFilter(this,'sepia(0.55) contrast(1.2)')">🌟 Gold</div><div class="t-chip" onclick="setStoryFilter(this,'grayscale(1)')">🎬 B&W</div><div class="t-chip" onclick="setStoryFilter(this,'contrast(1.25) saturate(1.6)')">🔥 Warm</div></div>`;
+    } else if (p === 'music') {
+      box.innerHTML = `<div class="tool-chips" style="margin-bottom:0;"><div class="t-chip" onclick="setStoryMusic(this,'Tikki Nova Beat 🎶')">🎵 Nova Beat</div><div class="t-chip" onclick="setStoryMusic(this,'Romantic Lo-Fi 💜')">🎵 Lo-Fi</div><div class="t-chip" onclick="setStoryMusic(this,'Desi Hip-Hop 🔥')">🎵 Hip-Hop</div></div>`;
+    } else if (p === 'emoji') {
+      box.innerHTML = `<div class="tool-chips" style="margin-bottom:0;"><div class="t-chip" onclick="setStoryEmoji('')">❌</div><div class="t-chip" onclick="setStoryEmoji('😍')">😍</div><div class="t-chip" onclick="setStoryEmoji('🔥')">🔥</div><div class="t-chip" onclick="setStoryEmoji('👑')">👑</div><div class="t-chip" onclick="setStoryEmoji('💃')">💃</div><div class="t-chip" onclick="setStoryEmoji('❤️')">❤️</div></div>`;
+    } else if (p === 'text') {
+      box.innerHTML = `<input class="input-field" id="story-caption-input" style="margin-bottom:0;padding:8px 10px;font-size:12px;" value="${escapeHtml(state.myStory.text || '')}" placeholder="Story text likhein..." oninput="updateStoryTextInput(this.value)" />`;
+    }
+  }
+  const _origOpenStoryStudio = window.openStoryStudio;
+  window.openStoryStudio = function () {
+    if (typeof _origOpenStoryStudio === 'function') _origOpenStoryStudio();
+    renderStoryCleanBar();
+  };
+  window.publishStory = function () {
+    const txt = (state.myStory.text || document.getElementById('story-caption-input')?.value || '').trim();
+    const em = state.myStory.emoji || '';
+    if (!state.myStory.mediaUrl && !txt && !em) { showToast('⚠️ Photo, Video, Text ya Emoji lagayein!'); return; }
+    const now = Date.now();
+    state.myStories.push({
+      id: now, mediaUrl: state.myStory.mediaUrl || '', mediaType: state.myStory.mediaType || '',
+      filter: state.myStory.filter || 'none', music: state.myStory.music || 'Tikki Nova Beat 🎶',
+      emoji: em, text: txt, emojiPos: state.myStory.emojiPos || { x: 50, y: 38 }, textPos: state.myStory.textPos || { x: 50, y: 62 },
+      createdAt: now, expiresAt: now + 24 * 60 * 60 * 1000
+    });
+    saveStories24h(); closeStoryStudio(); showToast(`🎉 Story #${state.myStories.length} Posted! (24h auto-delete)`);
+  };
 </script>
 <div id="recaptcha-container"></div>
 <script type="module">
@@ -3491,8 +3954,56 @@ function addNotification(type, htmlText) {
       await loadWithdrawalsFromCloud(u.uid);
     } catch (e) { console.log('Withdraw save error:', e); }
   };
+window.saveCoinPurchaseToCloud = async function (coinsBought, inrPaid, paymentId) {
+    const u = auth.currentUser;
+    if (!u) return;
+    const item = {
+      uid: u.uid,
+      coins: Number(coinsBought || 0),
+      inrAmount: Number(inrPaid || 0),
+      paymentId: paymentId || '',
+      createdAt: Date.now()
+    };
+    try {
+      const locKey = 'tn_coin_buys_' + u.uid;
+      const prev = JSON.parse(localStorage.getItem(locKey) || '[]');
+      prev.unshift(item);
+      localStorage.setItem(locKey, JSON.stringify(prev.slice(0, 50)));
+    } catch {}
+    try {
+      await addDoc(collection(db, 'coinPurchases'), item);
+    } catch (e) { console.log('Coin buy save error:', e); }
+    await window.loadCoinPurchasesFromCloud(u.uid);
+  };
+
+  window.loadCoinPurchasesFromCloud = async function (uid) {
+    const box = document.getElementById('coin-buy-history-list');
+    if (!box) return;
+    let rows = [];
+    try {
+      const q = query(collection(db, 'coinPurchases'), where('uid', '==', uid));
+      const snap = await getDocs(q);
+      snap.forEach(d => rows.push(d.data()));
+    } catch (e) { console.log('Coin buy load error:', e); }
+    if (!rows.length) {
+      try { rows = JSON.parse(localStorage.getItem('tn_coin_buys_' + uid) || '[]'); } catch {}
+    }
+    rows.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    if (!rows.length) {
+      box.innerHTML = 'Abhi koi coin purchase nahi hai.';
+      return;
+    }
+    box.innerHTML = rows.map(r => {
+      const dt = r.createdAt ? new Date(r.createdAt).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+      return `<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid rgba(168,85,247,0.16);">
+        <div><b style="color:var(--gold);">🪙 +${Number(r.coins).toLocaleString('en-IN')} Coins</b><div style="font-size:10.5px;color:#a78bfa;">${escapeHtml(dt)} ${r.paymentId ? '• ' + escapeHtml(r.paymentId) : ''}</div></div>
+        <span style="color:#4ade80;font-weight:800;">₹${formatInr(Number(r.inrAmount || 0))} • Paid ✓</span>
+      </div>`;
+    }).join('');
+  };
 
   async function loadWithdrawalsFromCloud(uid) {
+    if (window.loadCoinPurchasesFromCloud) window.loadCoinPurchasesFromCloud(uid);
     const box = document.getElementById('wd-history');
     if (!box) return;
     try {
