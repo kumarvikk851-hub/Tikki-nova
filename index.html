@@ -5253,6 +5253,301 @@ window.saveCoinPurchaseToCloud = async function (coinsBought, inrPaid, paymentId
       }
     }, { passive: true });
   })();
+  /* === STAGE 2: CLOUDINARY (zz0xbt8b / tikki_nova) + PERMANENT POSTS & STORIES === */
+  (() => {
+    const CLD_CLOUD = 'zz0xbt8b';
+    const CLD_PRESET = 'tikki_nova';
+    window._allCloudPosts = [];
+    window._allCloudStories = [];
+
+    async function uploadMediaToCloudinary(srcUrl) {
+      if (!srcUrl) return '';
+      if (srcUrl.startsWith('https://res.cloudinary.com/')) return srcUrl;
+      const resBlob = await fetch(srcUrl);
+      const blob = await resBlob.blob();
+      const fd = new FormData();
+      fd.append('file', blob);
+      fd.append('upload_preset', CLD_PRESET);
+      const upRes = await fetch(`https://api.cloudinary.com/v1_1/${CLD_CLOUD}/auto/upload`, {
+        method: 'POST',
+        body: fd
+      });
+      const upData = await upRes.json();
+      if (!upRes.ok || !upData.secure_url) {
+        throw new Error((upData.error && upData.error.message) || 'Cloudinary upload failed');
+      }
+      return upData.secure_url;
+    }
+
+    function renderCloudStoriesBar() {
+      const bar = document.querySelector('#screen-home .stories-bar');
+      if (!bar) return;
+      const now = Date.now();
+      const myUid = auth.currentUser ? auth.currentUser.uid : '';
+      const active = window._allCloudStories.filter(s => s.expiresAt > now);
+      state.myStories = active.filter(s => s.uid === myUid);
+      const ring = document.getElementById('your-story-ring');
+      const lbl = document.getElementById('your-story-label');
+      if (ring) ring.classList.toggle('self', state.myStories.length === 0);
+      if (lbl) lbl.textContent = state.myStories.length ? `Your Story (${state.myStories.length})` : 'Your Story';
+
+      bar.querySelectorAll('.cloud-other-story').forEach(el => el.remove());
+      const seenUsers = new Set();
+      active.filter(s => s.uid !== myUid).forEach(s => {
+        if (seenUsers.has(s.uid)) return;
+        seenUsers.add(s.uid);
+        const item = document.createElement('div');
+        item.className = 'story-item cloud-other-story';
+        const avStyle = s.authorDp
+          ? `background-image:url('${s.authorDp}');`
+          : 'background:linear-gradient(135deg,#db2777,#7c3aed);';
+        item.innerHTML = `<div class="story-ring"><div class="story-avatar" style="${avStyle}">${s.authorDp ? '' : '✨'}</div></div><div class="story-name">${escapeHtml(s.authorName || 'Creator')}</div>`;
+        item.onclick = () => openCloudUserStory(s.uid);
+        bar.appendChild(item);
+      });
+    }
+
+    window.openCloudUserStory = function (uid) {
+      const now = Date.now();
+      const list = window._allCloudStories.filter(s => s.uid === uid && s.expiresAt > now);
+      if (!list.length) return;
+      window._viewingOtherStories = list;
+      showOtherStoryAt(0);
+      document.getElementById('overlay-story').classList.add('active');
+    };
+
+    window.showOtherStoryAt = function (idx) {
+      const list = window._viewingOtherStories || [];
+      if (idx < 0) idx = 0;
+      if (idx >= list.length) { closeStoryScreen(); return; }
+      const s = list[idx];
+      document.getElementById('story-user-title').textContent = `${s.authorHandle || s.authorName || 'Creator'} (${idx + 1}/${list.length})`;
+      document.getElementById('story-music-viewer').textContent = '🎵 ' + (s.music || 'Tikki Nova Beat');
+      const vImg = document.getElementById('story-view-img'), vVid = document.getElementById('story-view-video');
+      const vEmoji = document.getElementById('story-view-emoji'), vCap = document.getElementById('story-view-caption');
+      const liveBg = document.querySelector('#overlay-story .live-bg');
+      if (s.mediaType === 'video' && s.mediaUrl) {
+        vImg.style.display = 'none'; vVid.src = s.mediaUrl; vVid.style.filter = s.filter || 'none'; vVid.style.display = 'block';
+        vVid.muted = false; vVid.play().catch(() => { vVid.muted = true; vVid.play().catch(() => {}); });
+      } else if (s.mediaType === 'image' && s.mediaUrl) {
+        vVid.style.display = 'none'; vVid.pause(); vImg.src = s.mediaUrl; vImg.style.filter = s.filter || 'none'; vImg.style.display = 'block';
+      } else {
+        vImg.style.display = 'none'; vVid.style.display = 'none'; vVid.pause();
+      }
+      vEmoji.style.display = 'none'; vCap.style.display = 'none';
+      let layer = document.getElementById('story-view-custom-layer');
+      if (!layer && liveBg) {
+        layer = document.createElement('div');
+        layer.id = 'story-view-custom-layer';
+        layer.style.cssText = 'position:absolute;inset:0;z-index:4;pointer-events:none;';
+        liveBg.appendChild(layer);
+      }
+      if (layer) {
+        const ep = s.emojiPos || { x: 50, y: 38 }, tp = s.textPos || { x: 50, y: 62 };
+        const bars = list.map((_, i) => `<div style="flex:1;height:3px;border-radius:3px;background:${i <= idx ? 'linear-gradient(90deg,#facc15,#a855f7)' : 'rgba(255,255,255,0.28)'};"></div>`).join('');
+        layer.style.display = 'block';
+        layer.innerHTML = `
+          <div style="position:absolute;top:10px;left:12px;right:12px;display:flex;gap:4px;">${bars}</div>
+          ${s.emoji ? `<div style="position:absolute;left:${ep.x}%;top:${ep.y}%;transform:translate(-50%,-50%);font-size:48px;">${escapeHtml(s.emoji)}</div>` : ''}
+          ${s.text ? `<div style="position:absolute;left:${tp.x}%;top:${tp.y}%;transform:translate(-50%,-50%);background:rgba(9,2,20,0.68);padding:8px 14px;border-radius:16px;font-size:15px;font-weight:800;text-align:center;max-width:85%;border:1px solid rgba(250,204,21,0.55);color:#fff;">${escapeHtml(s.text)}</div>` : ''}
+          <div style="position:absolute;top:52%;left:8px;right:8px;display:flex;justify-content:space-between;pointer-events:auto;">
+            <button class="icon-btn" style="background:rgba(0,0,0,0.55);" onclick="showOtherStoryAt(${idx - 1})">‹</button>
+            <button class="icon-btn" style="background:rgba(0,0,0,0.55);" onclick="showOtherStoryAt(${idx + 1})">›</button>
+          </div>`;
+      }
+    };
+
+    let _cloudReelIdx = 0;
+    function showCloudReelAt(idx) {
+      const vids = window._allCloudPosts.filter(p => p.mediaUrl);
+      if (!vids.length) return;
+      _cloudReelIdx = ((idx % vids.length) + vids.length) % vids.length;
+      const p = vids[_cloudReelIdx];
+      document.getElementById('reels-creator-name').textContent = p.authorName || p.authorHandle || 'Creator';
+      document.getElementById('reels-caption-txt').textContent = p.caption || '#TikkiNova';
+      document.getElementById('reels-music-label').textContent = '🎵 ' + (p.music || 'Original Sound - Tikki Nova');
+      const rVid = document.getElementById('reels-user-video');
+      const rImg = document.getElementById('reels-user-img');
+      const rDef = document.getElementById('reels-default-stage');
+      if (p.type === 'photo') {
+        rVid.style.display = 'none'; rVid.pause();
+        rImg.src = p.mediaUrl; rImg.style.filter = p.filter || 'none'; rImg.style.display = 'block';
+        if (rDef) rDef.style.display = 'none';
+      } else {
+        rImg.style.display = 'none';
+        rVid.src = p.mediaUrl; rVid.style.filter = p.filter || 'none'; rVid.style.display = 'block';
+        rVid.play().catch(() => {});
+        if (rDef) rDef.style.display = 'none';
+      }
+      if (p.authorDp && window.syncProfileDpToReels) {
+        window.syncProfileDpToReels(p.authorDp);
+      } else {
+        const rc = document.querySelector('#screen-reels .reels-creator-inline .mini-avatar');
+        const rl = document.querySelector('#screen-reels .reels-avatar-circle');
+        if (rc) { rc.style.backgroundImage = ''; rc.textContent = '👩'; }
+        if (rl) { rl.style.backgroundImage = ''; rl.textContent = '👩'; }
+      }
+      const topOv = document.querySelector('#screen-reels .reels-top-overlay');
+      if (topOv && !document.getElementById('next-cloud-reel-btn')) {
+        const nb = document.createElement('button');
+        nb.id = 'next-cloud-reel-btn';
+        nb.className = 'follow-btn';
+        nb.style.cssText = 'background:rgba(0,0,0,0.6);border-color:var(--gold);padding:5px 10px;font-size:11px;';
+        nb.textContent = `⏭️ Next (${vids.length})`;
+        nb.onclick = () => showCloudReelAt(_cloudReelIdx + 1);
+        topOv.appendChild(nb);
+      } else if (document.getElementById('next-cloud-reel-btn')) {
+        document.getElementById('next-cloud-reel-btn').textContent = `⏭️ Next (${vids.length})`;
+      }
+    }
+
+    let _unsubPosts = null, _unsubStories = null;
+    onAuthStateChanged(auth, user => {
+      if (_unsubPosts) { try { _unsubPosts(); } catch {} _unsubPosts = null; }
+      if (_unsubStories) { try { _unsubStories(); } catch {} _unsubStories = null; }
+      if (!user) return;
+
+      _unsubPosts = onSnapshot(collection(db, 'posts'), snap => {
+        const all = [];
+        snap.forEach(d => {
+          const dt = d.data();
+          all.push({ ...dt, docId: d.id, id: Number(dt.id || dt.createdAt || Date.now()) });
+        });
+        all.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        window._allCloudPosts = all;
+        state.userPosts = all.filter(p => p.uid === user.uid);
+        renderProfilePosts();
+        if (all.length && !state.reelsIsSelf) showCloudReelAt(0);
+      });
+
+      _unsubStories = onSnapshot(collection(db, 'stories'), snap => {
+        const st = [];
+        snap.forEach(d => st.push({ ...d.data(), docId: d.id }));
+        st.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+        window._allCloudStories = st;
+        renderCloudStoriesBar();
+      });
+    });
+
+    window.publishReel = async function () {
+      if (state.reelEdit.recording) { showToast('⚠️ Pehle REC stop karein!'); return; }
+      const u = auth.currentUser;
+      if (!u) { showToast('⚠️ Pehle login karein!'); return; }
+      const postBtn = document.querySelector('#overlay-video-studio .gold-btn');
+      const origTxt = postBtn ? postBtn.textContent : 'Post Now ➤';
+      if (postBtn) { postBtn.disabled = true; postBtn.textContent = '⏳ Uploading...'; }
+      showToast('⏳ Video/Photo cloud par save ho raha hai...');
+      try {
+        const cap = (document.getElementById('reel-edit-caption')?.value || '').trim() || 'My New Post! #tikkinova';
+        const appliedFilter = state.reelEdit.filterBaked ? 'none' : (state.reelEdit.filter || 'none');
+        let cloudUrl = '';
+        if (state.reelEdit.mediaUrl) {
+          cloudUrl = await uploadMediaToCloudinary(state.reelEdit.mediaUrl);
+        }
+        const now = Date.now();
+        await addDoc(collection(db, 'posts'), {
+          id: now,
+          uid: u.uid,
+          authorName: state.profile.name,
+          authorHandle: state.profile.handle,
+          authorDp: state.profile.dpUrl || '',
+          type: state.reelEdit.mediaType === 'image' ? 'photo' : 'video',
+          caption: cap,
+          mediaUrl: cloudUrl,
+          filter: appliedFilter,
+          music: state.reelEdit.music || 'Original Sound - Tikki Nova',
+          emoji: state.reelEdit.mediaType === 'image' ? '📸' : '🎬',
+          likes: 0, likedByMe: false, comments: 0, commentList: [], shares: 0, saves: 0, savedByMe: false, views: 1,
+          createdAt: now
+        });
+        state.reelsIsSelf = true;
+        closeVideoStudio();
+        switchTab('profile');
+        showToast('🎉 Post Cloud par Permanent Save ho gaya!');
+      } catch (err) {
+        alert('Upload Error: ' + (err.message || err));
+      } finally {
+        if (postBtn) { postBtn.disabled = false; postBtn.textContent = origTxt; }
+      }
+    };
+
+    window.publishStory = async function () {
+      const u = auth.currentUser;
+      if (!u) { showToast('⚠️ Pehle login karein!'); return; }
+      const txt = (document.getElementById('story-caption-input')?.value || '').trim();
+      const em = state.myStory.emoji || '';
+      if (!state.myStory.mediaUrl && !txt && !em) { showToast('⚠️ Photo, Video, Text ya Emoji lagayein!'); return; }
+      const sBtn = document.querySelector('#overlay-story-studio .gold-btn');
+      const origTxt = sBtn ? sBtn.textContent : 'Post Story ➤';
+      if (sBtn) { sBtn.disabled = true; sBtn.textContent = '⏳ Uploading...'; }
+      showToast('⏳ Story cloud par save ho rahi hai...');
+      try {
+        let cloudUrl = '';
+        if (state.myStory.mediaUrl) {
+          cloudUrl = await uploadMediaToCloudinary(state.myStory.mediaUrl);
+        }
+        const now = Date.now();
+        await addDoc(collection(db, 'stories'), {
+          id: now,
+          uid: u.uid,
+          authorName: state.profile.name,
+          authorHandle: state.profile.handle,
+          authorDp: state.profile.dpUrl || '',
+          mediaUrl: cloudUrl,
+          mediaType: state.myStory.mediaType || '',
+          filter: state.myStory.filter || 'none',
+          music: state.myStory.music || 'Tikki Nova Beat 🎶',
+          emoji: em,
+          text: txt,
+          emojiPos: state.myStory.emojiPos || { x: 50, y: 38 },
+          textPos: state.myStory.textPos || { x: 50, y: 62 },
+          createdAt: now,
+          expiresAt: now + 24 * 60 * 60 * 1000
+        });
+        closeStoryStudio();
+        showToast('🎉 Story 24h Cloud par Post ho gayi!');
+      } catch (err) {
+        alert('Story Upload Error: ' + (err.message || err));
+      } finally {
+        if (sBtn) { sBtn.disabled = false; sBtn.textContent = origTxt; }
+      }
+    };
+
+    const _origConfirmDel = window.confirmDeleteFullPost;
+    window.confirmDeleteFullPost = async function (pid) {
+      const p = state.userPosts.find(x => x.id === pid);
+      if (p && p.docId) {
+        try { await deleteDoc(doc(db, 'posts', p.docId)); } catch (e) { console.log(e); }
+      }
+      if (_origConfirmDel) _origConfirmDel(pid);
+    };
+
+    async function syncPostStatsToCloud(pid) {
+      const p = state.userPosts.find(x => x.id === pid) || window._allCloudPosts.find(x => x.id === pid);
+      if (!p || !p.docId) return;
+      try {
+        await updateDoc(doc(db, 'posts', p.docId), {
+          likes: p.likes || 0,
+          comments: p.comments || 0,
+          commentList: p.commentList || [],
+          shares: p.shares || 0,
+          saves: p.saves || 0,
+          views: p.views || 1
+        });
+      } catch (e) { console.log('Post sync error:', e); }
+    }
+
+    ['toggleFullPostLike', 'toggleFullPostSave', 'submitPostComment', 'togglePostCommentLike', 'togglePostReplyLike'].forEach(fn => {
+      const orig = window[fn];
+      if (typeof orig === 'function') {
+        window[fn] = function (pid, ...rest) {
+          const r = orig.call(this, pid, ...rest);
+          syncPostStatsToCloud(pid);
+          return r;
+        };
+      }
+    });
+  })();
 </script>
 </body>
 </html>
