@@ -5334,7 +5334,7 @@ window.saveCoinPurchaseToCloud = async function (coinsBought, inrPaid, paymentId
         window._allCloudPosts = all;
         state.userPosts = all.filter(p => p.uid === user.uid);
         renderProfilePosts();
-        if (all.length && !state.reelsIsSelf) showCloudReelAt(0);
+  if (all.length) { window._allCloudPosts = all; if (window.renderCloudHomeAndReels) window.renderCloudHomeAndReels(); }
       });
 
       _unsubStories = onSnapshot(collection(db, 'stories'), snap => {
@@ -5548,6 +5548,237 @@ window.saveCoinPurchaseToCloud = async function (coinsBought, inrPaid, paymentId
       }
     }, { passive: true });
   })();
+  // === HOME FEED VIDEO + REELS UP/DOWN SWIPE SCROLL (NO NEXT BUTTON) ===
+  function stopReelsAudioNow() {
+    const rv = document.getElementById('reels-user-video');
+    if (rv && !rv.paused) rv.pause();
+    document.querySelectorAll('#reels-snap-feed video').forEach(v => { try { v.pause(); } catch {} });
+  }
+  function stopHomeVideosNow() {
+    document.querySelectorAll('#home-cloud-feed video').forEach(v => { try { v.pause(); } catch {} });
+  }
+  function resumeReelsAudioIfActive() {
+    const reelsActive = document.getElementById('screen-reels')?.classList.contains('active');
+    const anyOverlay = Array.from(document.querySelectorAll('.overlay-screen, .full-posts-overlay')).some(el => el.classList.contains('active'));
+    if (!reelsActive || anyOverlay) { stopReelsAudioNow(); return; }
+    const feed = document.getElementById('reels-snap-feed');
+    if (feed) {
+      const idx = Math.round(feed.scrollTop / (feed.clientHeight || 1));
+      const slides = feed.querySelectorAll('.full-post-slide');
+      slides.forEach((sl, i) => {
+        const v = sl.querySelector('video');
+        if (!v) return;
+        if (i === idx) { v.muted = false; v.play().catch(() => { v.muted = true; v.play().catch(() => {}); }); }
+        else v.pause();
+      });
+    } else {
+      const rv = document.getElementById('reels-user-video');
+      if (rv && rv.src && rv.style.display !== 'none') rv.play().catch(() => {});
+    }
+  }
+
+  const _origSwitchTabScroll = window.switchTab;
+  window.switchTab = function (tab) {
+    if (tab !== 'reels') stopReelsAudioNow();
+    if (tab !== 'home') stopHomeVideosNow();
+    const res = typeof _origSwitchTabScroll === 'function' ? _origSwitchTabScroll(tab) : undefined;
+    if (tab === 'reels') setTimeout(resumeReelsAudioIfActive, 60);
+    else stopReelsAudioNow();
+    return res;
+  };
+
+  window.openHomeFullScreenFeed = function (startId) {
+    stopHomeVideosNow();
+    stopReelsAudioNow();
+    const posts = (window._allCloudPosts || []).filter(p => p.mediaUrl && !(state.blockedUsers || []).includes(p.uid));
+    if (!posts.length) return;
+    let ov = document.getElementById('overlay-profile-posts');
+    if (!ov) {
+      ov = document.createElement('div');
+      ov.id = 'overlay-profile-posts';
+      ov.className = 'full-posts-overlay';
+      document.querySelector('.app-shell').appendChild(ov);
+    }
+    const slides = posts.map(p => {
+      const flt = p.filter || 'none';
+      const media = p.type === 'photo'
+        ? `<img src="${p.mediaUrl}" alt="Post" style="filter:${flt};" />`
+        : `<video src="${p.mediaUrl}" loop playsinline style="filter:${flt};" onclick="this.muted=!this.muted;showToast(this.muted?'🔇 Muted':'🔊 Sound On')"></video>`;
+      return `
+        <div class="full-post-slide" id="hfs-${p.id}" data-pid="${p.id}">
+          ${media}
+          <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,0.4) 0%,transparent 22%,transparent 62%,rgba(0,0,0,0.82) 100%);pointer-events:none;"></div>
+          <div class="reels-right-rail" style="bottom:28px;">
+            <div class="reels-action" onclick="toggleHomeLike()"><span style="font-size:22px;">❤️</span><span>${escapeHtml(p.likes ?? 0)}</span></div>
+            <div class="reels-action" onclick="openCommentsSheet()"><span style="font-size:22px;">💬</span><span>${escapeHtml(p.comments ?? 0)}</span></div>
+            <div class="reels-action" onclick="openShareSheet()"><span style="font-size:22px;">↗️</span><span>${escapeHtml(p.shares ?? 0)}</span></div>
+            <div class="reels-action"><span style="font-size:22px;">🔖</span><span>${escapeHtml(p.saves ?? 0)}</span></div>
+            <div class="reels-action"><span style="font-size:22px;">👁️</span><span>${escapeHtml(p.views ?? 1)}</span></div>
+          </div>
+          <div style="position:absolute;left:16px;right:74px;bottom:24px;z-index:4;">
+            <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
+              <span style="font-weight:800;font-size:15px;">${escapeHtml(p.authorHandle || p.authorName || '@Creator')}</span>
+              <span style="background:rgba(147,51,234,0.85);padding:2px 8px;border-radius:10px;font-size:11px;font-weight:700;">${p.type === 'photo' ? '📸 Photo' : '🎬 Video'}</span>
+            </div>
+            <div style="font-size:13.5px;color:#f3e8ff;margin-bottom:4px;">${escapeHtml(p.caption || '')}</div>
+            <div style="font-size:11px;color:#d8b4fe;">🎵 ${escapeHtml(p.music || 'Original Sound - Tikki Nova')}</div>
+          </div>
+        </div>`;
+    }).join('');
+    ov.innerHTML = `
+      <div style="position:absolute;top:12px;left:14px;right:14px;z-index:10;display:flex;justify-content:space-between;align-items:center;">
+        <span style="background:rgba(0,0,0,0.6);padding:5px 12px;border-radius:16px;font-size:12.5px;font-weight:800;">Tikki Nova Videos</span>
+        <button class="icon-btn" style="background:rgba(0,0,0,0.65);" onclick="closeFullPosts()">✕</button>
+      </div>
+      <div class="full-posts-scroller" id="full-posts-scroller">${slides}</div>`;
+    ov.classList.add('active');
+    const scroller = document.getElementById('full-posts-scroller');
+    const target = document.getElementById('hfs-' + startId);
+    if (target) target.scrollIntoView({ behavior: 'auto' });
+    const fv = target ? target.querySelector('video') : null;
+    if (fv) { fv.muted = false; fv.play().catch(() => { fv.muted = true; fv.play().catch(() => {}); }); }
+    if (window._postObs) { window._postObs.disconnect(); window._postObs = null; }
+    if (scroller && window.IntersectionObserver) {
+      window._postObs = new IntersectionObserver(entries => {
+        entries.forEach(en => {
+          const vid = en.target.querySelector('video');
+          if (!vid) return;
+          if (en.isIntersecting) { vid.muted = false; vid.play().catch(() => { vid.muted = true; vid.play().catch(() => {}); }); }
+          else vid.pause();
+        });
+      }, { root: scroller, threshold: 0.7 });
+      ov.querySelectorAll('.full-post-slide').forEach(sl => window._postObs.observe(sl));
+    }
+  };
+
+  window.renderCloudHomeAndReels = function () {
+    const nb = document.getElementById('next-cloud-reel-btn');
+    if (nb) nb.remove();
+
+    const posts = (window._allCloudPosts || []).filter(p => p.mediaUrl && !(state.blockedUsers || []).includes(p.uid));
+    if (!posts.length) return;
+
+    // 1) HOME PAGE REAL VIDEO FEED
+    const homeScreen = document.getElementById('screen-home');
+    const staticCard = homeScreen ? homeScreen.querySelector('.feed-card:not(.cloud-home-card)') : null;
+    const referBan = homeScreen ? homeScreen.querySelector('.refer-banner') : null;
+    if (homeScreen && referBan) {
+      if (staticCard) staticCard.style.display = 'none';
+      let homeFeed = document.getElementById('home-cloud-feed');
+      if (!homeFeed) {
+        homeFeed = document.createElement('div');
+        homeFeed.id = 'home-cloud-feed';
+        homeScreen.insertBefore(homeFeed, referBan);
+      }
+      homeFeed.innerHTML = posts.map((p, idx) => {
+        const flt = p.filter || 'none';
+        const media = p.type === 'photo'
+          ? `<img src="${p.mediaUrl}" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;filter:${flt};cursor:pointer;" onclick="openHomeFullScreenFeed('${p.id}')" />`
+          : `<video class="home-feed-vid" src="${p.mediaUrl}" loop muted playsinline style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;filter:${flt};cursor:pointer;" onclick="openHomeFullScreenFeed('${p.id}')"></video>`;
+        return `
+          <div class="feed-card cloud-home-card">
+            ${media}
+            <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(12,3,28,0.2) 0%,transparent 30%,transparent 58%,rgba(9,2,20,0.88) 100%);pointer-events:none;"></div>
+            ${idx === 0 ? `<div class="daily-checkin-card" onclick="claimDailyCheckIn()"><span style="font-size:20px;">🎁</span><div><div class="text-top" id="checkin-title">${state.checkedIn ? 'Claimed ✓' : 'Daily Check In ›'}</div><div class="text-sub" id="checkin-sub">${state.checkedIn ? '+50 Coins Added' : 'Get 50 Coins ›'}</div></div></div>` : ''}
+            <div class="right-rail">
+              <button class="rail-btn" onclick="toggleHomeLike()"><div class="rail-icon">❤️</div><span class="rail-label">${escapeHtml(p.likes ?? 0)}</span></button>
+              <button class="rail-btn" onclick="openCommentsSheet()"><div class="rail-icon">💬</div><span class="rail-label">${escapeHtml(p.comments ?? 0)}</span></button>
+              <button class="rail-btn" onclick="openShareSheet()"><div class="rail-icon">↗️</div><span class="rail-label">${escapeHtml(p.shares ?? 0)}</span></button>
+              <button class="rail-btn" onclick="openVideoGiftModal()"><div class="rail-icon" style="border-color:rgba(250,204,21,0.65);background:rgba(147,51,234,0.45);">🎁</div><span class="rail-label" style="color:var(--gold);">Gift</span></button>
+            </div>
+            <div class="feed-bottom-info">
+              <div class="creator-row"><div class="mini-avatar" style="${p.authorDp ? `background-image:url('${p.authorDp}');` : ''}">${p.authorDp ? '' : '👤'}</div><span class="handle">${escapeHtml(p.authorHandle || p.authorName || '@Creator')}</span></div>
+              <div class="caption">${escapeHtml(p.caption || '')}</div>
+              <div class="sound-tag">🎵 ${escapeHtml(p.music || 'Original Sound - Tikki Nova')}</div>
+            </div>
+          </div>`;
+      }).join('');
+
+      if (window._homeFeedObs) { window._homeFeedObs.disconnect(); window._homeFeedObs = null; }
+      if (window.IntersectionObserver) {
+        window._homeFeedObs = new IntersectionObserver(entries => {
+          entries.forEach(en => {
+            const v = en.target.querySelector('video');
+            if (!v) return;
+            if (en.isIntersecting && homeScreen.classList.contains('active')) v.play().catch(() => {});
+            else v.pause();
+          });
+        }, { root: homeScreen, threshold: 0.55 });
+        homeFeed.querySelectorAll('.cloud-home-card').forEach(c => window._homeFeedObs.observe(c));
+      }
+    }
+
+    // 2) REELS VERTICAL SWIPE-SCROLL FEED (1-BY-1, NO NEXT BUTTON)
+    const stage = document.getElementById('reels-bg-stage');
+    if (stage) {
+      ['reels-default-stage', 'reels-user-video', 'reels-user-img'].forEach(id => {
+        const el = document.getElementById(id); if (el) el.style.display = 'none';
+      });
+      const oldRail = stage.querySelector(':scope > .reels-right-rail');
+      const oldInfo = stage.querySelector(':scope > .reels-bottom-info');
+      if (oldRail) oldRail.style.display = 'none';
+      if (oldInfo) oldInfo.style.display = 'none';
+      const topOv = stage.querySelector('.reels-top-overlay');
+      if (topOv) { topOv.style.position = 'relative'; topOv.style.zIndex = '15'; }
+
+      let feed = document.getElementById('reels-snap-feed');
+      if (!feed) {
+        feed = document.createElement('div');
+        feed.id = 'reels-snap-feed';
+        feed.style.cssText = 'position:absolute;inset:0;overflow-y:auto;scroll-snap-type:y mandatory;overscroll-behavior-y:contain;z-index:5;scrollbar-width:none;';
+        stage.appendChild(feed);
+      }
+      feed.innerHTML = posts.map(p => {
+        const flt = p.filter || 'none';
+        const media = p.type === 'photo'
+          ? `<img src="${p.mediaUrl}" style="width:100%;height:100%;object-fit:cover;filter:${flt};" />`
+          : `<video src="${p.mediaUrl}" loop playsinline style="width:100%;height:100%;object-fit:cover;filter:${flt};" onclick="this.muted=!this.muted;showToast(this.muted?'🔇 Muted':'🔊 Sound On')"></video>`;
+        return `
+          <div class="full-post-slide" style="scroll-snap-stop:always;">
+            ${media}
+            <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,0.32) 0%,transparent 22%,transparent 58%,rgba(0,0,0,0.82) 100%);pointer-events:none;"></div>
+            <div class="reels-right-rail" style="bottom:82px;">
+              <div class="reels-avatar-circle" style="${p.authorDp ? `background-image:url('${p.authorDp}');background-size:cover;background-position:center;` : ''}">${p.authorDp ? '' : '👤'}</div>
+              <button class="reels-action" onclick="toggleReelsLike()"><span style="font-size:24px;">❤️</span><span>${escapeHtml(p.likes ?? 0)}</span></button>
+              <button class="reels-action" onclick="openCommentsSheet()"><span style="font-size:23px;">💬</span><span>${escapeHtml(p.comments ?? 0)}</span></button>
+              <button class="reels-action" onclick="openShareSheet()"><span style="font-size:23px;">↗️</span><span>${escapeHtml(p.shares ?? 0)}</span></button>
+              <button class="reels-action" onclick="toggleSaveVideo()"><span style="font-size:23px;">🔖</span><span>Save</span></button>
+              <button class="reels-action" onclick="openVideoGiftModal()"><span style="font-size:23px;">🎁</span><span style="color:var(--gold);">Gift</span></button>
+              <div class="vinyl-disc"></div>
+            </div>
+            <div class="reels-bottom-info" style="bottom:82px;">
+              <div class="reels-creator-inline">
+                <div class="mini-avatar" style="width:34px;height:34px;${p.authorDp ? `background-image:url('${p.authorDp}');` : ''}">${p.authorDp ? '' : '👤'}</div>
+                <span style="font-size:15px;font-weight:800;">${escapeHtml(p.authorName || p.authorHandle || 'Tikki Creator')}</span>
+              </div>
+              <div class="caption" style="font-size:13px;">${escapeHtml(p.caption || '#TikkiNova')}</div>
+              <div class="sound-tag">🎵 ${escapeHtml(p.music || 'Original Sound - Tikki Nova')}</div>
+            </div>
+          </div>`;
+      }).join('');
+
+      if (window._reelsSnapObs) { window._reelsSnapObs.disconnect(); window._reelsSnapObs = null; }
+      if (window.IntersectionObserver) {
+        window._reelsSnapObs = new IntersectionObserver(entries => {
+          const reelsActive = document.getElementById('screen-reels')?.classList.contains('active');
+          const anyOverlay = Array.from(document.querySelectorAll('.overlay-screen, .full-posts-overlay')).some(el => el.classList.contains('active'));
+          entries.forEach(en => {
+            const v = en.target.querySelector('video');
+            if (!v) return;
+            if (en.isIntersecting && reelsActive && !anyOverlay) {
+              v.muted = false;
+              v.play().catch(() => { v.muted = true; v.play().catch(() => {}); });
+            } else {
+              v.pause();
+            }
+          });
+        }, { root: feed, threshold: 0.65 });
+        feed.querySelectorAll('.full-post-slide').forEach(sl => window._reelsSnapObs.observe(sl));
+      }
+      resumeReelsAudioIfActive();
+    }
+  };
+  if (window._allCloudPosts && window._allCloudPosts.length) window.renderCloudHomeAndReels();
 </script>
 </body>
 </html>
