@@ -331,7 +331,8 @@ window.openLiveGiftStore = function () {
   document.getElementById('modal-backdrop').classList.add('active');
 };
 
-window.openVideoGiftModal = function () {
+window.openVideoGiftModal = function (target) {
+  window._videoGiftTarget = (target && target.uid) ? target : null;
   document.getElementById('modal-backdrop').style.zIndex = '95';
   document.getElementById('modal-content').innerHTML = renderGiftStoreHtml('video');
   document.getElementById('modal-backdrop').classList.add('active');
@@ -359,10 +360,11 @@ window.confirmSendStoreGift = async function (contextType) {
   const ctx = window.tikkiLiveCtx || {};
   const hostUid = contextType === 'live' ? (ctx.hostUid || u.uid) : '';
   const room = ctx.room || {};
-  const receiverUid = hostUid || u.uid;
-  const receiverName = room.hostName || state.profile.name || 'Creator';
-  const receiverHandle = room.hostHandle || state.profile.handle || '@Creator';
-  const receiverDp = room.hostDp || '';
+  const vt = contextType === 'video' ? (window._videoGiftTarget || {}) : {};
+  const receiverUid = hostUid || vt.uid || u.uid;
+  const receiverName = (contextType === 'live' ? room.hostName : vt.name) || state.profile.name || 'Creator';
+  const receiverHandle = (contextType === 'live' ? room.hostHandle : vt.handle) || state.profile.handle || '@Creator';
+  const receiverDp = (contextType === 'live' ? room.hostDp : vt.dp) || '';
 
   const now = new Date();
   const dayKey = now.toISOString().slice(0, 10);
