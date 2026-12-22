@@ -448,10 +448,7 @@ width: 100%; max-width: 410px; height: 100vh; height: 100dvh; max-height: 850px;
         </div>
         <div class="story-name" id="your-story-label">Your Story</div>
       </div>
-      <div class="story-item" onclick="openLiveScreen()"><div class="story-ring"><div class="story-avatar" style="background:linear-gradient(135deg,#db2777,#7c3aed);">💃</div></div><div class="story-name">Riya 🔴</div></div>
-      <div class="story-item" onclick="openStoryScreen('Anjali_Queen')"><div class="story-ring"><div class="story-avatar" style="background:linear-gradient(135deg,#9333ea,#4f46e5);">👑</div></div><div class="story-name">Anjali</div></div>
-      <div class="story-item" onclick="openStoryScreen('Neha_Rajput')"><div class="story-ring"><div class="story-avatar" style="background:linear-gradient(135deg,#c026d3,#db2777);">✨</div></div><div class="story-name">Neha</div></div>
-    </div>
+ </div>
 
     <div class="feed-card">
       <div class="feed-visual"><div class="creator-stage">💃</div></div>
@@ -937,9 +934,9 @@ width: 100%; max-width: 410px; height: 100vh; height: 100dvh; max-height: 850px;
       </div>
     </div>
     <div id="story-views-drawer" class="views-drawer">
-      <div style="display:flex; justify-content:space-between; align-items:center;"><div style="font-size:16px; font-weight:800;">👁️ Story Views (18.7K)</div><button class="icon-btn" onclick="closeViewsDrawer()">✕</button></div>
-      <div class="tabs-row"><div class="tab-pill active" id="tab-viewers" onclick="switchStoryTab('viewers')">Viewers (18.7K)</div><div class="tab-pill" id="tab-reactions" onclick="switchStoryTab('reactions')">Reactions (1.2K)</div></div>
-      <div style="overflow-y:auto; flex:1;"><div class="viewer-row"><div style="display:flex; gap:10px; align-items:center;"><div class="mini-avatar">👨</div><div><b>Rohit_Kumar ✓</b><div style="font-size:11px; color:#c4b5fd;">Viewed • 2h ago</div></div></div><button class="follow-btn" onclick="this.textContent='Following'">Follow</button></div><div class="viewer-row"><div style="display:flex; gap:10px; align-items:center;"><div class="mini-avatar">👑</div><div><b>Neha_Rajput ✓</b><div style="font-size:11px; color:#c4b5fd;">Viewed • 2h ago</div></div></div><button class="follow-btn" onclick="this.textContent='Following'">Follow</button></div></div>
+<div style="display:flex; justify-content:space-between; align-items:center;"><div id="story-drawer-title" style="font-size:16px; font-weight:800;">👁️ Story Views (0)</div><button class="icon-btn" onclick="closeViewsDrawer()">✕</button></div>
+      <div class="tabs-row"><div class="tab-pill active" id="tab-viewers" onclick="switchStoryTab('viewers')">Viewers (0)</div><div class="tab-pill" id="tab-reactions" onclick="switchStoryTab('reactions')">Reactions (0)</div></div>
+      <div id="story-viewers-list" style="overflow-y:auto; flex:1;"><div style="text-align:center; padding:24px; color:#c4b5fd; font-size:12px;">Abhi kisi ne story nahi dekhi hai.</div></div>
     </div>
   </div>
 
@@ -5780,5 +5777,447 @@ window.saveCoinPurchaseToCloud = async function (coinsBought, inrPaid, paymentId
   };
   if (window._allCloudPosts && window._allCloudPosts.length) window.renderCloudHomeAndReels();
 </script>
+<script type="module">
+  import { initializeApp, getApps, getApp } from "https://www.gstatic.com/firebasejs/13.3.0/firebase-app.js";
+  import { getAuth, onAuthStateChanged, deleteUser } from "https://www.gstatic.com/firebasejs/13.3.0/firebase-auth.js";
+  import {
+    getFirestore, doc, setDoc, addDoc, deleteDoc, updateDoc,
+    onSnapshot, collection, query, where, limit, getDocs,
+    arrayUnion, arrayRemove, increment
+  } from "https://www.gstatic.com/firebasejs/13.3.0/firebase-firestore.js";
+
+  const firebaseConfig = {
+    apiKey: "AIzaSyA6C4A2iLh7IxIZYJIL0NMr2TaCRCYLlns",
+    authDomain: "tikki-87f96.firebaseapp.com",
+    projectId: "tikki-87f96",
+    storageBucket: "tikki-87f96.firebasestorage.app",
+    messagingSenderId: "261597745927",
+    appId: "1:261597745927:web:4d9fe602c90bcd90b72ba2",
+    measurementId: "G-BB3RPMYRV1"
+  };
+
+  const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
+  const auth = getAuth(app);
+  const db = getFirestore(app);
+
+  /* ================= 1. PULL-TO-REFRESH BAND ================= */
+  (function disablePullToRefresh() {
+    const st = document.createElement('style');
+    st.textContent = `
+      html, body, .app-shell, .screen, .full-posts-scroller {
+        overscroll-behavior-y: none !important;
+        overscroll-behavior: none !important;
+      }
+    `;
+    document.head.appendChild(st);
+
+    let startY = 0;
+    document.addEventListener('touchstart', e => {
+      if (e.touches && e.touches[0]) startY = e.touches[0].clientY;
+    }, { passive: true });
+
+    document.addEventListener('touchmove', e => {
+      if (!e.touches || !e.touches[0]) return;
+      if (e.touches[0].clientY - startY <= 0) return;
+      let el = e.target;
+      while (el && el !== document.body) {
+        const ov = getComputedStyle(el).overflowY;
+        if ((ov === 'auto' || ov === 'scroll') && el.scrollHeight > el.clientHeight + 2) {
+          if (el.scrollTop > 0) return;
+          break;
+        }
+        el = el.parentElement;
+      }
+      e.preventDefault();
+    }, { passive: false });
+  })();
+
+  /* ================= 2. DOUBLE-BACK-TO-EXIT ================= */
+  (function setupDoubleBackToExit() {
+    let lastBack = 0;
+    function handleAppBack() {
+      if (document.getElementById('modal-backdrop')?.classList.contains('active')) { closeModal(); return true; }
+      if (document.getElementById('overlay-profile-posts')?.classList.contains('active')) { closeFullPosts(); return true; }
+      if (document.getElementById('overlay-live')?.classList.contains('active')) { closeLiveScreen(); return true; }
+      if (document.getElementById('overlay-story')?.classList.contains('active')) { closeStoryScreen(); return true; }
+      if (document.getElementById('overlay-video-studio')?.classList.contains('active')) { closeVideoStudio(); return true; }
+      if (document.getElementById('overlay-story-studio')?.classList.contains('active')) { closeStoryStudio(); return true; }
+
+      const homeActive = document.getElementById('screen-home')?.classList.contains('active');
+      if (!homeActive) { switchTab('home'); return true; }
+
+      const now = Date.now();
+      if (now - lastBack < 2200) return false;
+      lastBack = now;
+      showToast('🔙 App band karne ke liye Back ek baar aur dabayein');
+      return true;
+    }
+
+    try {
+      history.pushState({ tnGuard: 1 }, '', location.href);
+      window.addEventListener('popstate', () => {
+        if (handleAppBack()) history.pushState({ tnGuard: 1 }, '', location.href);
+      });
+    } catch {}
+
+    document.addEventListener('DOMContentLoaded', () => {
+      const capApp = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App;
+      if (capApp && capApp.addListener) {
+        capApp.addListener('backButton', () => { if (!handleAppBack()) capApp.exitApp(); });
+      }
+    });
+  })();
+
+  /* ================= 3. FAKE DATA CLEANER ================= */
+  (function cleanAllFakePlaceholders() {
+    if (!auth.currentUser) {
+      state.usersList = [];
+      state.coins = 0;
+      state.diamonds = 0;
+      if (typeof updateAllCoinsUI === 'function') updateAllCoinsUI();
+    }
+
+    const storyViewsBtn = document.querySelector('#overlay-story button[onclick="openViewsDrawer()"]');
+    if (storyViewsBtn) storyViewsBtn.textContent = '👁️ 0 Views';
+
+    const wdHist = document.getElementById('wd-history');
+    if (wdHist) wdHist.innerHTML = '<div style="font-size:12.5px;font-weight:700;margin-bottom:8px;">Recent Payouts</div><div style="font-size:12px;color:#c4b5fd;">Abhi koi withdrawal request nahi hai.</div>';
+
+    const liveChat = document.getElementById('live-chat-box');
+    if (liveChat) liveChat.innerHTML = '<div class="chat-line"><span class="chat-user">Tikki Nova</span>Welcome to Real LIVE! 👋</div>';
+
+    const homeCard = document.querySelector('#screen-home > .feed-card');
+    if (homeCard) {
+      homeCard.innerHTML = `
+        <div class="feed-visual">
+          <div style="font-size:52px;margin-bottom:10px;">🎬</div>
+          <div style="font-size:14px;font-weight:800;color:#fff;">Abhi koi real post nahi hai</div>
+          <div style="font-size:12px;color:#d8b4fe;margin-top:4px;padding:0 24px;text-align:center;">Neeche <b>+</b> dabakar apna pehla Video ya Photo upload karein!</div>
+        </div>
+        <div class="daily-checkin-card" onclick="claimDailyCheckIn()">
+          <span style="font-size:20px;">🎁</span>
+          <div><div class="text-top" id="checkin-title">Daily Check In ›</div><div class="text-sub" id="checkin-sub">Get 50 Coins ›</div></div>
+        </div>`;
+    }
+
+    const reelsStage = document.getElementById('reels-bg-stage');
+    if (reelsStage) {
+      const def = document.getElementById('reels-default-stage');
+      if (def) def.innerHTML = '<div style="font-size:56px;margin-bottom:10px;">🎬</div><div style="font-size:14px;font-weight:800;">Abhi koi Reel nahi hai</div><div style="font-size:11.5px;color:#d8b4fe;margin-top:4px;">+ dabakar pehla real video upload karein</div>';
+      const oldRail = reelsStage.querySelector(':scope > .reels-right-rail');
+      const oldInfo = reelsStage.querySelector(':scope > .reels-bottom-info');
+      if (oldRail) oldRail.style.display = 'none';
+      if (oldInfo) oldInfo.style.display = 'none';
+    }
+  })();
+
+  /* ================= 4. REAL STORY VIEWS ================= */
+  let _activeStoryObj = null;
+
+  function renderStoryViewsDrawerData(storyObj) {
+    const viewers = (storyObj && Array.isArray(storyObj.viewers)) ? storyObj.viewers : [];
+    const cnt = viewers.length;
+    const btn = document.querySelector('#overlay-story button[onclick="openViewsDrawer()"]');
+    if (btn) btn.textContent = `👁️ ${cnt} View${cnt === 1 ? '' : 's'}`;
+
+    const title = document.getElementById('story-drawer-title');
+    if (title) title.textContent = `👁️ Story Views (${cnt})`;
+    const tView = document.getElementById('tab-viewers');
+    if (tView) tView.textContent = `Viewers (${cnt})`;
+    const tReact = document.getElementById('tab-reactions');
+    if (tReact) tReact.textContent = `Reactions (0)`;
+
+    const listBox = document.getElementById('story-viewers-list');
+    if (!listBox) return;
+    if (!cnt) {
+      listBox.innerHTML = '<div style="text-align:center;padding:24px;color:#c4b5fd;font-size:12px;">Abhi kisi real user ne yeh story nahi dekhi hai.</div>';
+      return;
+    }
+    listBox.innerHTML = viewers.slice().reverse().map(v => {
+      const av = v.dpUrl ? `background-image:url('${v.dpUrl}');` : '';
+      const tm = v.at ? new Date(v.at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : '';
+      return `<div class="viewer-row"><div style="display:flex;gap:10px;align-items:center;cursor:pointer;" onclick="closeViewsDrawer();closeStoryScreen();openUserPublicProfile('${escapeHtml(v.uid)}')"><div class="mini-avatar" style="${av}">${v.dpUrl ? '' : '👤'}</div><div><b>${escapeHtml(v.handle || v.name || 'User')}</b><div style="font-size:11px;color:#c4b5fd;">Viewed ${tm}</div></div></div></div>`;
+    }).join('');
+  }
+
+  async function recordRealStoryView(storyObj) {
+    _activeStoryObj = storyObj || null;
+    renderStoryViewsDrawerData(storyObj);
+    const u = auth.currentUser;
+    if (!u || !storyObj || !storyObj.docId || storyObj.uid === u.uid) return;
+    const viewers = Array.isArray(storyObj.viewers) ? storyObj.viewers : [];
+    if (viewers.some(v => v.uid === u.uid)) return;
+
+    const entry = {
+      uid: u.uid,
+      name: state.profile.name || 'User',
+      handle: state.profile.handle || '@TikkiUser',
+      dpUrl: (state.profile.dpUrl && state.profile.dpUrl.length < 35000) ? state.profile.dpUrl : '',
+      at: Date.now()
+    };
+    viewers.push(entry);
+    storyObj.viewers = viewers;
+    renderStoryViewsDrawerData(storyObj);
+    try {
+      await updateDoc(doc(db, 'stories', storyObj.docId), { viewers: arrayUnion(entry) });
+    } catch (e) { console.log('Story view err:', e); }
+  }
+
+  const _origShowMyStoryAt = window.showMyStoryAt;
+  window.showMyStoryAt = function (idx) {
+    if (_origShowMyStoryAt) _origShowMyStoryAt(idx);
+    const s = (state.myStories || [])[idx];
+    if (s) recordRealStoryView(s);
+  };
+
+  const _origShowOtherStoryAt = window.showOtherStoryAt;
+  window.showOtherStoryAt = function (idx) {
+    if (_origShowOtherStoryAt) _origShowOtherStoryAt(idx);
+    const s = (window._viewingOtherStories || [])[idx];
+    if (s) recordRealStoryView(s);
+  };
+
+  const _origOpenViewsDrawer = window.openViewsDrawer;
+  window.openViewsDrawer = function () {
+    renderStoryViewsDrawerData(_activeStoryObj);
+    if (_origOpenViewsDrawer) _origOpenViewsDrawer();
+  };
+
+  /* ================= 5. REAL HOME & REELS LIKES / COMMENTS ================= */
+  window.toggleCloudPostLike = async function (docId) {
+    const myUid = auth.currentUser ? auth.currentUser.uid : '';
+    const p = (window._allCloudPosts || []).find(x => x.docId === docId || String(x.id) === String(docId));
+    if (!myUid || !p || !p.docId) return;
+    const likedBy = Array.isArray(p.likedBy) ? p.likedBy : [];
+    const already = likedBy.includes(myUid);
+    try {
+      if (already) {
+        await updateDoc(doc(db, 'posts', p.docId), { likedBy: arrayRemove(myUid), likes: increment(-1) });
+      } else {
+        await updateDoc(doc(db, 'posts', p.docId), { likedBy: arrayUnion(myUid), likes: increment(1) });
+        if (p.uid && p.uid !== myUid) {
+          await addDoc(collection(db, 'notifications'), {
+            toUid: p.uid, fromUid: myUid, type: 'like',
+            text: `❤️ <b>${escapeHtml(state.profile.handle)}</b> ne aapka post like kiya`,
+            unread: true, createdAt: Date.now()
+          });
+        }
+      }
+    } catch { showToast('⚠️ Like error'); }
+  };
+
+  let _cloudCommUnsub = null;
+  window.openCloudPostComments = function (docId) {
+    const p = (window._allCloudPosts || []).find(x => x.docId === docId || String(x.id) === String(docId));
+    if (!p || !p.docId) return;
+    if (_cloudCommUnsub) { try { _cloudCommUnsub(); } catch {} _cloudCommUnsub = null; }
+    document.getElementById('modal-backdrop').style.zIndex = '95';
+    document.getElementById('modal-content').innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <span style="font-size:15px;font-weight:800;">💬 Comments</span>
+        <button class="icon-btn" onclick="closeCloudPostComments()">✕</button>
+      </div>
+      <div id="cloud-comm-box" style="max-height:240px;overflow-y:auto;margin-bottom:10px;">Loading...</div>
+      <div class="live-input-row">
+        <input class="live-input" id="cloud-comm-inp" placeholder="Comment likhein..." onkeydown="if(event.key==='Enter') submitRealCloudComment('${p.docId}','${p.uid || ''}')" />
+        <button class="send-gift-btn" onclick="submitRealCloudComment('${p.docId}','${p.uid || ''}')">Post</button>
+      </div>`;
+    document.getElementById('modal-backdrop').classList.add('active');
+    _cloudCommUnsub = onSnapshot(collection(db, 'posts', p.docId, 'comments'), snap => {
+      const box = document.getElementById('cloud-comm-box'); if (!box) return;
+      const rows = []; snap.forEach(d => rows.push(d.data()));
+      rows.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+      box.innerHTML = rows.length
+        ? rows.map(c => `<div style="padding:8px 0;border-bottom:1px solid rgba(168,85,247,0.16);font-size:12.5px;"><b>${escapeHtml(c.handle || '@User')}</b>: ${escapeHtml(c.text || '')}</div>`).join('')
+        : '<div style="text-align:center;padding:20px;color:#c4b5fd;font-size:12px;">Abhi koi comment nahi hai!</div>';
+      box.scrollTop = box.scrollHeight;
+    });
+  };
+  window.closeCloudPostComments = function () {
+    if (_cloudCommUnsub) { try { _cloudCommUnsub(); } catch {} _cloudCommUnsub = null; }
+    closeModal();
+  };
+  window.submitRealCloudComment = async function (postDocId, ownerUid) {
+    const inp = document.getElementById('cloud-comm-inp'), txt = inp ? inp.value.trim() : '';
+    const myUid = auth.currentUser ? auth.currentUser.uid : '';
+    if (!txt || !myUid) return;
+    inp.value = '';
+    await addDoc(collection(db, 'posts', postDocId, 'comments'), { uid: myUid, handle: state.profile.handle, text: txt, createdAt: Date.now() });
+    await updateDoc(doc(db, 'posts', postDocId), { comments: increment(1) });
+    if (ownerUid && ownerUid !== myUid) {
+      await addDoc(collection(db, 'notifications'), {
+        toUid: ownerUid, fromUid: myUid, type: 'comment',
+        text: `💬 <b>${escapeHtml(state.profile.handle)}</b> ne comment kiya: "${escapeHtml(txt)}"`,
+        unread: true, createdAt: Date.now()
+      }).catch(() => {});
+    }
+  };
+
+  const _origRenderCloud = window.renderCloudHomeAndReels;
+  window.renderCloudHomeAndReels = function () {
+    if (_origRenderCloud) _origRenderCloud();
+    const myUid = auth.currentUser ? auth.currentUser.uid : '';
+    const posts = (window._allCloudPosts || []).filter(p => p.mediaUrl && !(state.blockedUsers || []).includes(p.uid));
+
+    document.querySelectorAll('#home-cloud-feed .cloud-home-card').forEach((card, i) => {
+      const p = posts[i]; if (!p || !p.docId) return;
+      const liked = Array.isArray(p.likedBy) && myUid && p.likedBy.includes(myUid);
+      const likeBtn = card.querySelector('button[onclick="toggleHomeLike()"]');
+      if (likeBtn) {
+        likeBtn.onclick = e => { e.stopPropagation(); window.toggleCloudPostLike(p.docId); };
+        const ic = likeBtn.querySelector('.rail-icon'); if (ic) ic.textContent = liked ? '❤️' : '🤍';
+      }
+      const commBtn = card.querySelector('button[onclick="openCommentsSheet()"]');
+      if (commBtn) commBtn.onclick = e => { e.stopPropagation(); window.openCloudPostComments(p.docId); };
+      const crRow = card.querySelector('.creator-row');
+      if (crRow && p.uid && p.uid !== myUid) {
+        crRow.style.cursor = 'pointer';
+        crRow.onclick = e => { e.stopPropagation(); openUserPublicProfile(p.uid); };
+      }
+    });
+
+    document.querySelectorAll('#reels-snap-feed .full-post-slide').forEach((sl, i) => {
+      const p = posts[i]; if (!p || !p.docId) return;
+      const liked = Array.isArray(p.likedBy) && myUid && p.likedBy.includes(myUid);
+      const likeBtn = sl.querySelector('button[onclick="toggleReelsLike()"]');
+      if (likeBtn) {
+        likeBtn.onclick = e => { e.stopPropagation(); window.toggleCloudPostLike(p.docId); };
+        const sp = likeBtn.querySelector('span:first-child'); if (sp) sp.textContent = liked ? '❤️' : '🤍';
+      }
+      const commBtn = sl.querySelector('button[onclick="openCommentsSheet()"]');
+      if (commBtn) commBtn.onclick = e => { e.stopPropagation(); window.openCloudPostComments(p.docId); };
+      const crInline = sl.querySelector('.reels-creator-inline');
+      if (crInline && p.uid && p.uid !== myUid) {
+        crInline.style.cursor = 'pointer';
+        crInline.onclick = e => { e.stopPropagation(); openUserPublicProfile(p.uid); };
+      }
+    });
+  };
+
+  /* ================= 6. UNLIMITED SEARCH + USER VIDEOS + CHAT + PLAY STORE DELETE ================= */
+  const _origChatModal = window.renderChatModal;
+  window.renderChatModal = function () {
+    const u = state.usersList.find(x => x.id === state.activeChatUserId);
+    const box = document.getElementById('dm-chat-msgs');
+    if (u && box && box.dataset.uid === u.id) {
+      box.innerHTML = u.messages.length
+        ? u.messages.map(m => `<div class="ai-bubble ${m.from === 'me' ? 'user' : 'bot'}">${escapeHtml(m.text)}</div>`).join('')
+        : '<div style="text-align:center;color:#c4b5fd;font-size:12px;margin-top:40px;">Hi bolein! 👋</div>';
+      box.scrollTop = box.scrollHeight;
+      return;
+    }
+    if (_origChatModal) _origChatModal();
+    const nb = document.getElementById('dm-chat-msgs');
+    if (nb && u) nb.dataset.uid = u.id;
+  };
+
+  const _origUserProf = window.openUserPublicProfile;
+  window.openUserPublicProfile = function (uid) {
+    if (typeof isUserBlocked === 'function' && isUserBlocked(uid)) {
+      showToast('🚫 Yeh user blocked hai (Settings se unblock karein)');
+      return;
+    }
+    if (_origUserProf) _origUserProf(uid);
+    const mc = document.getElementById('modal-content');
+    if (!mc) return;
+    mc.innerHTML += `
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;">
+        <button class="follow-btn" style="padding:8px;font-size:11.5px;background:#230c4a;border-color:#f59e0b;color:#fde047;" onclick="reportCloudUser('${uid}')">🚩 Report</button>
+        <button class="follow-btn" style="padding:8px;font-size:11.5px;background:rgba(239,68,68,0.2);border-color:#ef4444;color:#fca5a5;" onclick="blockUserById('${uid}');closeModal();">🚫 Block</button>
+      </div>`;
+    const uPosts = (window._allCloudPosts || []).filter(p => p.uid === uid && p.mediaUrl);
+    if (uPosts.length) {
+      mc.innerHTML += `<div style="font-size:12.5px;font-weight:800;margin:12px 0 6px;">🎬 Uploaded Videos & Photos (${uPosts.length})</div><div class="posts-grid">${uPosts.map(p => `<div class="post-tile" onclick="closeModal();openHomeFullScreenFeed('${p.id}')">${p.type === 'photo' ? `<img src="${p.mediaUrl}" style="filter:${p.filter || 'none'};"/>` : `<video src="${p.mediaUrl}#t=0.2" muted playsinline preload="metadata"></video>`}<span class="post-type-badge">${p.type === 'photo' ? '📸' : '🎬'}</span><span class="post-likes-badge">❤️ ${p.likes || 0}</span></div>`).join('')}</div>`;
+    }
+  };
+  window.openUserProfileModal = window.openUserPublicProfile;
+
+  window.reportCloudUser = async function (uid) {
+    const myUid = auth.currentUser ? auth.currentUser.uid : '';
+    try {
+      await addDoc(collection(db, 'reports'), { reportedUid: uid, byUid: myUid, reason: 'User Report', createdAt: Date.now() });
+    } catch {}
+    showToast('🚩 Report submitted! 24h mein review hoga');
+    closeModal();
+  };
+
+  let _searchTimer = null;
+  const _origSearchRender = window.renderSearchResults;
+  window.renderSearchResults = function (q) {
+    if (_origSearchRender) _origSearchRender(q);
+    const term = (q || '').trim().toLowerCase().replace(/^@/, '');
+    if (term.length < 2) return;
+    clearTimeout(_searchTimer);
+    _searchTimer = setTimeout(async () => {
+      try {
+        const snap = await getDocs(query(
+          collection(db, 'publicProfiles'),
+          where('handleLower', '>=', '@' + term),
+          where('handleLower', '<=', '@' + term + '\uf8ff'),
+          limit(20)
+        ));
+        let added = false;
+        const myUid = auth.currentUser ? auth.currentUser.uid : '';
+        snap.forEach(d => {
+          const p = d.data();
+          if (p.uid && p.uid !== myUid && !state.usersList.some(x => x.id === p.uid)) {
+            state.usersList.push({
+              id: p.uid, handle: p.handle || '@TikkiUser', name: p.name || 'Tikki User',
+              bio: p.bio || '', dpUrl: p.dpUrl || '', avatar: '👤',
+              followersCount: 0, followingCount: 0, youFollow: false, followsYou: false, messages: []
+            });
+            added = true;
+          }
+        });
+        if (added && document.getElementById('user-search-inp') && _origSearchRender) {
+          _origSearchRender(document.getElementById('user-search-inp').value);
+        }
+      } catch {}
+    }, 300);
+  };
+
+  onAuthStateChanged(auth, user => {
+    if (!user) return;
+    setTimeout(() => {
+      if (/^@\d{7,}$/.test(state.profile.handle || '')) {
+        state.profile.handle = '@Tikki' + user.uid.slice(0, 5);
+        if (/^\+?\d{7,}$/.test(state.profile.name || '')) state.profile.name = 'Tikki User';
+        const dn = document.getElementById('prof-display-name'); if (dn) dn.textContent = state.profile.name;
+        const hd = document.getElementById('prof-handle'); if (hd) hd.textContent = state.profile.handle;
+        if (window.syncMyPublicProfile) window.syncMyPublicProfile();
+      }
+    }, 900);
+  });
+
+  window.confirmRealDeleteAccount = async function () {
+    closeModal();
+    const u = auth.currentUser;
+    if (!u) { showToast('⚠️ Pehle login karein!'); return; }
+    try {
+      const uid = u.uid;
+      const myPosts = await getDocs(query(collection(db, 'posts'), where('uid', '==', uid)));
+      for (const d of myPosts.docs) await deleteDoc(doc(db, 'posts', d.id)).catch(() => {});
+      const myStories = await getDocs(query(collection(db, 'stories'), where('uid', '==', uid)));
+      for (const d of myStories.docs) await deleteDoc(doc(db, 'stories', d.id)).catch(() => {});
+      await deleteDoc(doc(db, 'publicProfiles', uid)).catch(() => {});
+      await deleteDoc(doc(db, 'users', uid)).catch(() => {});
+      await deleteUser(u);
+      document.getElementById('otp-step-1').style.display = 'block';
+      document.getElementById('otp-step-2').style.display = 'none';
+      document.getElementById('login-screen').classList.remove('hidden');
+      showToast('🗑️ Account aur saara data hamesha ke liye delete ho gaya!');
+    } catch (err) {
+      if (err && err.code === 'auth/requires-recent-login') {
+        alert('Security ke liye pehle Logout karke dobara Login karein, phir Delete Account dabayein.');
+      } else {
+        alert('Delete Error: ' + (err.code || '') + '\n' + (err.message || err));
+      }
+    }
+  };
+</script>
+<script type="module" src="tikki-live.js"></script>
+<script type="module" src="tikki-gifts.js"></script>
+<script type="module" src="tikki-pk-rank.js"></script>
+<script type="module" src="tikki-ui-pro.js"></script>
 </body>
 </html>
