@@ -3074,8 +3074,8 @@ function addNotification(type, htmlText) {
       return `<div class="post-tile" onclick="openPostPreview(${p.id})">${mediaHtml}<span class="post-type-badge">${p.type==='photo'?'📸':'🎬'}</span><span class="post-likes-badge">${badgeBottom}</span></div>`;
     }).join('') : '<div style="grid-column:1/-1;text-align:center;padding:16px;color:#c4b5fd;font-size:12px;">Koi post nahi hai.</div>';
   }
-  /* === PK BATTLE SYSTEM IN LIVE === */
-  state.pk = { active: false, leftScore: 0, rightScore: 0, sec: 60, timer: null, fanTimer: null, target: 'left', opponent: { name: 'Anjali_Queen', avatar: '👑' } };
+/* === TOP PK BUTTON (PUBLIC PK - REAL USERS ONLY) === */
+  state.pk = { active: false, leftScore: 0, rightScore: 0, sec: 120, timer: null, target: 'left', opponent: { name: '', avatar: '' } };
 
   (function injectPkButton() {
     const liveTop = document.querySelector('#overlay-live .live-top');
@@ -3088,7 +3088,11 @@ function addNotification(type, htmlText) {
     pkBtn.className = 'follow-btn';
     pkBtn.style.cssText = 'background:linear-gradient(90deg,#ec4899,#9333ea);border-color:#facc15;font-weight:800;padding:6px 10px;';
     pkBtn.textContent = '⚔️ PK';
-    pkBtn.onclick = openPkChallengeModal;
+    pkBtn.title = 'Public LIVE PK';
+    pkBtn.onclick = function () {
+      if (typeof window.openPublicPkModal === 'function') window.openPublicPkModal();
+      else showToast('⏳ PK System load ho raha hai...');
+    };
     wrap.appendChild(pkBtn);
     if (closeBtn) {
       closeBtn.parentNode.insertBefore(wrap, closeBtn);
@@ -3098,198 +3102,18 @@ function addNotification(type, htmlText) {
     }
   })();
 
-  function openPkChallengeModal() {
-    if (state.pk.active) {
-      showToast('⚔️ PK Battle pehle se chal raha hai!');
-      return;
-    }
-    const opps = [
-      { name: 'Anjali_Queen', avatar: '👑' },
-      { name: 'Riya_Official', avatar: '💃' },
-      { name: 'Neha_Rajput', avatar: '✨' },
-      { name: 'Aman_07', avatar: '🎬' }
-    ];
-    document.getElementById('modal-content').innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-        <span style="font-size:16px;font-weight:900;color:var(--gold);">⚔️ Start Live PK Battle</span>
-        <button class="icon-btn" onclick="closeModal()">✕</button>
-      </div>
-      <div style="font-size:12px;color:#d8b4fe;margin-bottom:10px;">Kisi Live Creator ko PK Battle ke liye chunein — 60 sec mein jiske side zyada Gifting hogi woh Jeetega!</div>
-      ${opps.map(o => `
-        <div class="viewer-row">
-          <div style="display:flex;align-items:center;gap:10px;">
-            <div class="mini-avatar">${o.avatar}</div>
-            <div><b>@${o.name}</b><div style="font-size:10.5px;color:#4ade80;">● LIVE Now</div></div>
-          </div>
-          <button class="follow-btn" style="background:linear-gradient(90deg,#ec4899,#9333ea);" onclick="startPkBattle('${o.name}','${o.avatar}')">⚔️ Challenge</button>
-        </div>`).join('')}`;
-    document.getElementById('modal-backdrop').classList.add('active');
-  }
-
-  function startPkBattle(oppName, oppAvatar) {
-    closeModal();
-    clearInterval(state.pk.timer);
-    clearInterval(state.pk.fanTimer);
-    state.pk.active = true;
-    state.pk.leftScore = 0;
-    state.pk.rightScore = 0;
-    state.pk.sec = 60;
-    state.pk.target = 'left';
-    state.pk.opponent = { name: oppName, avatar: oppAvatar };
-
-    const lv = document.getElementById('live-camera-el');
-    if (lv) {
-      lv.style.width = '50%';
-      lv.style.left = '0';
-      lv.style.right = 'auto';
-    }
-    const fb = document.getElementById('live-stage-fallback');
-    if (fb) fb.style.display = 'none';
-
-    const bg = document.querySelector('#overlay-live .live-bg');
-    let arena = document.getElementById('pk-battle-arena');
-    if (!arena && bg) {
-      arena = document.createElement('div');
-      arena.id = 'pk-battle-arena';
-      arena.style.cssText = 'position:absolute;left:0;right:0;top:76px;bottom:265px;z-index:3;display:flex;flex-direction:column;';
-      bg.appendChild(arena);
-    }
-    arena.style.display = 'flex';
-    arena.innerHTML = `
-      <div style="padding:6px 10px;background:rgba(9,2,20,0.82);border-top:1px solid rgba(250,204,21,0.4);border-bottom:1px solid rgba(250,204,21,0.4);">
-        <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;font-weight:900;margin-bottom:4px;">
-          <span style="color:#60a5fa;">🪙 <span id="pk-left-score">0</span></span>
-          <span style="background:#ef4444;padding:2px 10px;border-radius:12px;font-size:11px;">⚔️ PK • <span id="pk-timer-txt">01:00</span></span>
-          <span style="color:#f472b6;"><span id="pk-right-score">0</span> 🪙</span>
-        </div>
-        <div style="height:10px;border-radius:8px;overflow:hidden;display:flex;background:#1e0536;border:1px solid rgba(255,255,255,0.25);">
-          <div id="pk-left-bar" style="width:50%;background:linear-gradient(90deg,#2563eb,#60a5fa);transition:width 0.3s;"></div>
-          <div id="pk-right-bar" style="width:50%;background:linear-gradient(90deg,#ec4899,#f43f5e);transition:width 0.3s;"></div>
-        </div>
-      </div>
-      <div style="flex:1;display:flex;position:relative;">
-        <div id="pk-left-pane" onclick="setPkGiftTarget('left')" style="flex:1;border-right:2px solid #facc15;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;padding:8px;background:rgba(37,99,235,0.12);cursor:pointer;">
-          <span style="background:rgba(0,0,0,0.65);padding:3px 8px;border-radius:10px;font-size:10.5px;font-weight:800;border:1px solid #60a5fa;">You (Tap to Gift) ✓</span>
-        </div>
-        <div id="pk-vs-badge" style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:linear-gradient(135deg,#facc15,#ef4444);color:#fff;font-weight:900;font-size:13px;padding:6px 9px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 14px rgba(250,204,21,0.8);">VS</div>
-        <div id="pk-right-pane" onclick="setPkGiftTarget('right')" style="flex:1;display:flex;flex-direction:column;justify-content:center;align-items:center;padding:8px;background:linear-gradient(160deg,rgba(190,24,93,0.45),rgba(88,28,135,0.65));cursor:pointer;">
-          <div style="font-size:48px;margin-bottom:6px;">${oppAvatar}</div>
-          <div style="font-size:12px;font-weight:800;">@${escapeHtml(oppName)}</div>
-          <span style="margin-top:6px;background:rgba(0,0,0,0.65);padding:3px 8px;border-radius:10px;font-size:10.5px;font-weight:700;border:1px solid rgba(255,255,255,0.3);">Tap to Gift</span>
-        </div>
-      </div>`;
-
-    updatePkUi();
-    const box = document.getElementById('live-chat-box');
-    if (box) {
-      box.innerHTML += `<div class="chat-line gift-alert">⚔️ PK Battle Started vs <b>@${escapeHtml(oppName)}</b>!</div>`;
-      box.scrollTop = box.scrollHeight;
-    }
-
-    state.pk.timer = setInterval(() => {
-      state.pk.sec--;
-      const m = String(Math.floor(state.pk.sec / 60)).padStart(2, '0');
-      const s = String(state.pk.sec % 60).padStart(2, '0');
-      const tEl = document.getElementById('pk-timer-txt');
-      if (tEl) tEl.textContent = `${m}:${s}`;
-      if (state.pk.sec <= 0) endPkBattle();
-    }, 1000);
-
-    state.pk.fanTimer = setInterval(() => {
-      if (!state.pk.active) return;
-      const gifts = [10, 50, 100];
-      const amt = gifts[Math.floor(Math.random() * gifts.length)];
-      if (Math.random() < 0.55) {
-        state.pk.rightScore += amt;
-        const c = document.getElementById('live-chat-box');
-        if (c) { c.innerHTML += `<div class="chat-line"><span class="chat-user">Fan_PK</span>Sent 🎁 ${amt} to @${escapeHtml(state.pk.opponent.name)}</div>`; c.scrollTop = c.scrollHeight; }
-      } else {
-        state.pk.leftScore += amt;
-        const c = document.getElementById('live-chat-box');
-        if (c) { c.innerHTML += `<div class="chat-line"><span class="chat-user">Supporter</span>Sent 🎁 ${amt} to You!</div>`; c.scrollTop = c.scrollHeight; }
-      }
-      updatePkUi();
-    }, 5500);
-  }
-
-  function setPkGiftTarget(side) {
-    state.pk.target = side;
-    const lp = document.getElementById('pk-left-pane');
-    const rp = document.getElementById('pk-right-pane');
-    if (lp) lp.querySelector('span').textContent = side === 'left' ? 'You (Tap to Gift) ✓' : 'You (Tap to Gift)';
-    if (rp) rp.querySelector('span').textContent = side === 'right' ? 'Opponent (Gift) ✓' : 'Tap to Gift';
-    showToast(side === 'left' ? '🎁 Ab Gifts Aapko (Left) milenge!' : `🎁 Ab Gifts @${state.pk.opponent.name} (Right) ko milenge!`);
-  }
-
-  function updatePkUi() {
-    const ls = state.pk.leftScore, rs = state.pk.rightScore;
-    const lEl = document.getElementById('pk-left-score'), rEl = document.getElementById('pk-right-score');
-    if (lEl) lEl.textContent = ls;
-    if (rEl) rEl.textContent = rs;
-    const tot = ls + rs;
-    const lPct = tot === 0 ? 50 : Math.max(10, Math.min(90, Math.round((ls / tot) * 100)));
-    const lb = document.getElementById('pk-left-bar'), rb = document.getElementById('pk-right-bar');
-    if (lb) lb.style.width = lPct + '%';
-    if (rb) rb.style.width = (100 - lPct) + '%';
-  }
-
-  function endPkBattle() {
-    clearInterval(state.pk.timer);
-    clearInterval(state.pk.fanTimer);
-    if (!state.pk.active) return;
-    state.pk.active = false;
-    const ls = state.pk.leftScore, rs = state.pk.rightScore;
-    let winTxt = '🤝 PK Draw!';
-    if (ls > rs) {
-      winTxt = `🏆 YOU WIN! (${ls} vs ${rs})`;
-      state.coins += 100;
-      updateAllCoinsUI();
-      if (window.saveUserWalletToCloud) window.saveUserWalletToCloud();
-    } else if (rs > ls) {
-      winTxt = `🏆 @${state.pk.opponent.name} WINS! (${rs} vs ${ls})`;
-    }
-    const b = document.getElementById('gift-anim-banner');
-    if (b) {
-      document.getElementById('anim-emoji').textContent = '🏆';
-      document.getElementById('anim-text').textContent = winTxt;
-      b.classList.add('show');
-      setTimeout(() => b.classList.remove('show'), 3200);
-    }
-    const c = document.getElementById('live-chat-box');
-    if (c) { c.innerHTML += `<div class="chat-line gift-alert">${escapeHtml(winTxt)}</div>`; c.scrollTop = c.scrollHeight; }
-    stopPkArenaUi();
-  }
-
   function stopPkArenaUi() {
     clearInterval(state.pk.timer);
-    clearInterval(state.pk.fanTimer);
     state.pk.active = false;
     const arena = document.getElementById('pk-battle-arena');
     if (arena) arena.style.display = 'none';
+    const rArena = document.getElementById('real-pk-arena');
+    if (rArena) rArena.remove();
     const lv = document.getElementById('live-camera-el');
     if (lv) { lv.style.width = '100%'; lv.style.left = '0'; lv.style.right = '0'; }
+    const stg = document.getElementById('agora-live-stage');
+    if (stg) { stg.style.width = '100%'; stg.style.left = '0'; stg.style.top = '0'; stg.style.bottom = '0'; }
   }
-
-  const _origSendGift = window.sendSelectedGift;
-  window.sendSelectedGift = function () {
-    const g = state.selectedGift;
-    if (state.coins < g.cost) {
-      if (typeof _origSendGift === 'function') _origSendGift();
-      return;
-    }
-    if (typeof _origSendGift === 'function') _origSendGift();
-    if (state.pk.active) {
-      if (state.pk.target === 'left') state.pk.leftScore += g.cost;
-      else state.pk.rightScore += g.cost;
-      updatePkUi();
-    }
-  };
-
-  const _origCloseLive = window.closeLiveScreen;
-  window.closeLiveScreen = function () {
-    stopPkArenaUi();
-    if (typeof _origCloseLive === 'function') _origCloseLive();
-  };
   /* === MAGIC GIFT ANIMATION + MUSIC & PK WINNER CONGRATULATIONS === */
   function playNovaChime(notes, dur) {
     try {
