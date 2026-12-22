@@ -1,10 +1,9 @@
 import { initializeApp, getApps, getApp } from "https://www.gstatic.com/firebasejs/13.3.0/firebase-app.js";
-import { getAuth } from "https://www.gstatic.com/firebasejs/13.3.0/firebase-auth.js";
+import { getAuth, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/13.3.0/firebase-auth.js";
 import {
   getFirestore, doc, addDoc, updateDoc, onSnapshot,
-  collection, arrayUnion, arrayRemove, increment
+  collection, query, where, arrayUnion, arrayRemove, increment
 } from "https://www.gstatic.com/firebasejs/13.3.0/firebase-firestore.js";
-
 const CLD_CLOUD = 'zz0xbt8b';
 const CLD_PRESET = 'tikki_nova';
 
@@ -509,50 +508,117 @@ window.openChatThreeDot = function (uid) {
     <button class="primary-btn" style="background:#ef4444;" onclick="blockUserById('${uid}');closeModal()">🚫 Block User</button>`;
 };
 
-/* ================= 5. FULL ORGANIZED SETTINGS (⚙️) ================= */
-window.openProfileSettingsModal = function () {
-  const blkCnt = (state.blockedUsers || []).length;
-  document.getElementById('modal-backdrop').style.zIndex = '95';
+/* ================= 5. ONE UNIFIED SETTINGS & PRIVACY PAGE (MY PROFILE ONLY) ================= */
+(function initUnifiedSettings() {
+  const inboxGear = document.querySelector('#inbox-pro-actions button[onclick*="Settings"]');
+  if (inboxGear) inboxGear.remove();
+
+  const profHdr = document.querySelector('#screen-profile .top-header');
+  if (profHdr) {
+    const titleEl = profHdr.querySelector('.brand-title');
+    profHdr.innerHTML = '';
+    if (titleEl) profHdr.appendChild(titleEl);
+    const sBtn = document.createElement('button');
+    sBtn.id = 'profile-main-settings-btn';
+    sBtn.className = 'follow-btn';
+    sBtn.style.cssText = 'padding:7px 14px;font-size:12px;background:linear-gradient(90deg,#3b1373,#7e22ce);border:1px solid rgba(168,85,247,0.65);';
+    sBtn.textContent = '⚙️ Settings';
+    sBtn.onclick = () => window.openProfileSettingsModal();
+    profHdr.appendChild(sBtn);
+  }
+  document.querySelectorAll('#screen-profile .card-box').forEach(card => {
+    if (card.textContent.includes('Account, Safety') || card.textContent.includes('Delete My Account')) {
+      card.style.display = 'none';
+    }
+  });
+  document.querySelectorAll('#screen-profile button[onclick*="Settings"], #screen-profile button[onclick*="settings"]').forEach(btn => {
+    if (btn.id !== 'profile-main-settings-btn') btn.style.display = 'none';
+  });
+})();
+
+function ensureSettingsOverlay() {
+  let ov = document.getElementById('overlay-settings-page');
+  if (ov) return ov;
+  ov = document.createElement('div');
+  ov.id = 'overlay-settings-page';
+  ov.className = 'overlay-screen';
+  ov.style.zIndex = '48';
+  document.querySelector('.app-shell')?.appendChild(ov);
+  return ov;
+}
+
+window.closeUnifiedSettingsPage = function () {
+  document.getElementById('overlay-settings-page')?.classList.remove('active');
+};
+
+window.openLogoutConfirmModal = function () {
+  const mb = document.getElementById('modal-backdrop');
+  if (mb) mb.style.zIndex = '95';
   document.getElementById('modal-content').innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-      <span style="font-size:16px;font-weight:900;">⚙️ Settings & Privacy</span>
-      <button class="icon-btn" onclick="closeModal()">✕</button>
+    <div style="text-align:center;margin-bottom:12px;">
+      <div style="font-size:36px;">🚪</div>
+      <div style="font-size:16px;font-weight:900;color:#fca5a5;">Logout from Tikki Nova?</div>
+      <div style="font-size:12px;color:#d8b4fe;margin-top:6px;">Kya aap sach mein apne account se Logout karna chahte hain?</div>
     </div>
-    <button class="follow-btn" style="width:100%;padding:11px;font-size:13px;background:#230c4a;margin-bottom:8px;" onclick="openEditProfileModal()">✏️ Edit Profile, DP & Bio</button>
-    <button class="follow-btn" style="width:100%;padding:11px;font-size:13px;background:#230c4a;margin-bottom:8px;" onclick="openRankingModal && openRankingModal()">🏆 Daily & Monthly Ranking</button>
-    <button class="follow-btn" style="width:100%;padding:11px;font-size:13px;background:#230c4a;margin-bottom:8px;" onclick="openPrivacySettingsSub()">🔒 Privacy Settings</button>
-    <button class="follow-btn" style="width:100%;padding:11px;font-size:13px;background:#230c4a;margin-bottom:8px;" onclick="openNotifSettingsSub()">🔔 Notification Settings</button>
-    <button class="follow-btn" style="width:100%;padding:11px;font-size:13px;background:#230c4a;margin-bottom:8px;" onclick="closeModal();openWallet('buy')">💳 Wallet, Coins & KYC</button>
-    <button class="follow-btn" style="width:100%;padding:11px;font-size:13px;background:#230c4a;margin-bottom:8px;" onclick="openAiHelpModal()">🤖 Help & AI Support</button>
-    <button class="follow-btn" style="width:100%;padding:11px;font-size:13px;background:#230c4a;border-color:#a855f7;margin-bottom:8px;" onclick="openBlockedUsersModal()">🚫 Blocked Users (${blkCnt})</button>
-    <button class="follow-btn" style="width:100%;padding:11px;font-size:13px;background:#230c4a;margin-bottom:8px;" onclick="openLegalModal('privacy')">📜 Privacy Policy</button>
-    <button class="follow-btn" style="width:100%;padding:11px;font-size:13px;background:#230c4a;margin-bottom:8px;" onclick="openLegalModal('terms')">📄 Terms & Community Rules</button>
-    <button class="follow-btn" style="width:100%;padding:11px;font-size:13px;background:rgba(239,68,68,0.2);border-color:#ef4444;color:#fca5a5;margin-bottom:8px;" onclick="openDeleteAccountModal()">🗑️ Delete My Account</button>
-    <button class="primary-btn" style="background:#ef4444;" onclick="closeModal();logoutToLogin()">🚪 Logout</button>`;
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+      <button class="primary-btn" style="background:#230c4a;" onclick="closeModal()">Cancel</button>
+      <button class="primary-btn" style="background:#ef4444;" onclick="closeModal();closeUnifiedSettingsPage();logoutToLogin()">Yes, Logout</button>
+    </div>`;
   document.getElementById('modal-backdrop').classList.add('active');
 };
 
+window.openProfileSettingsModal = function () {
+  const blkCnt = (state.blockedUsers || []).length;
+  const ov = ensureSettingsOverlay();
+  ov.innerHTML = `
+    <div class="top-header">
+      <div class="brand-row">
+        <button class="icon-btn" onclick="closeUnifiedSettingsPage()">←</button>
+        <div class="brand-title"><span>Settings &</span> <span class="nova">Privacy</span></div>
+      </div>
+    </div>
+    <div class="section-pad" style="overflow-y:auto;flex:1;padding-bottom:24px;">
+      <button class="follow-btn" style="width:100%;padding:12px;font-size:13px;background:#230c4a;margin-bottom:9px;text-align:left;" onclick="openEditProfileModal()">✏️ Edit Profile, DP & Bio</button>
+      <button class="follow-btn" style="width:100%;padding:12px;font-size:13px;background:#230c4a;margin-bottom:9px;text-align:left;" onclick="openRankingModal && openRankingModal()">🏆 Daily & Monthly Ranking</button>
+      <button class="follow-btn" style="width:100%;padding:12px;font-size:13px;background:#230c4a;margin-bottom:9px;text-align:left;" onclick="openPrivacySettingsSub()">🔒 Privacy Settings</button>
+      <button class="follow-btn" style="width:100%;padding:12px;font-size:13px;background:#230c4a;margin-bottom:9px;text-align:left;" onclick="openNotifSettingsSub()">🔔 Notification Settings</button>
+      <button class="follow-btn" style="width:100%;padding:12px;font-size:13px;background:#230c4a;margin-bottom:9px;text-align:left;" onclick="closeUnifiedSettingsPage();openWallet('buy')">💳 Wallet, Coins & KYC</button>
+      <button class="follow-btn" style="width:100%;padding:12px;font-size:13px;background:#230c4a;margin-bottom:9px;text-align:left;" onclick="openAiHelpModal()">🤖 Help & AI Support</button>
+      <button class="follow-btn" style="width:100%;padding:12px;font-size:13px;background:#230c4a;border-color:#a855f7;margin-bottom:9px;text-align:left;" onclick="openBlockedUsersModal()">🚫 Blocked Users (${blkCnt})</button>
+      <button class="follow-btn" style="width:100%;padding:12px;font-size:13px;background:#230c4a;margin-bottom:9px;text-align:left;" onclick="openLegalModal('privacy')">📜 Privacy Policy</button>
+      <button class="follow-btn" style="width:100%;padding:12px;font-size:13px;background:#230c4a;margin-bottom:9px;text-align:left;" onclick="openLegalModal('terms')">📄 Terms & Community Rules</button>
+      <button class="follow-btn" style="width:100%;padding:12px;font-size:13px;background:rgba(239,68,68,0.2);border-color:#ef4444;color:#fca5a5;margin-bottom:9px;text-align:left;" onclick="openDeleteAccountModal()">🗑️ Delete My Account</button>
+      <button class="primary-btn" style="background:#ef4444;margin-top:4px;" onclick="openLogoutConfirmModal()">🚪 Logout</button>
+    </div>`;
+  ov.classList.add('active');
+};
+window.openSettingsModal = window.openProfileSettingsModal;
+
 window.openPrivacySettingsSub = function () {
+  const mb = document.getElementById('modal-backdrop'); if (mb) mb.style.zIndex = '95';
   document.getElementById('modal-content').innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
       <span style="font-size:15.5px;font-weight:800;">🔒 Privacy Settings</span>
-      <button class="icon-btn" onclick="openProfileSettingsModal()">←</button>
+      <button class="icon-btn" onclick="closeModal()">✕</button>
     </div>
     <div class="viewer-row"><span>Private Account</span><button class="follow-btn" onclick="userSettings.privateAccount=!userSettings.privateAccount;savePref('tn_user_settings',userSettings);openPrivacySettingsSub()">${userSettings.privateAccount ? 'ON' : 'OFF'}</button></div>
     <div class="viewer-row"><span>Who Can Message</span><button class="follow-btn" onclick="userSettings.whoMsg=userSettings.whoMsg==='mutual'?'everyone':'mutual';savePref('tn_user_settings',userSettings);openPrivacySettingsSub()">${userSettings.whoMsg === 'mutual' ? 'Mutual Only' : 'Everyone'}</button></div>
     <div class="viewer-row"><span>Who Can View Story</span><button class="follow-btn" onclick="userSettings.whoStory=userSettings.whoStory==='all'?'followers':'all';savePref('tn_user_settings',userSettings);openPrivacySettingsSub()">${userSettings.whoStory === 'all' ? 'Public' : 'Followers'}</button></div>`;
+  document.getElementById('modal-backdrop').classList.add('active');
 };
 
 window.openNotifSettingsSub = function () {
+  const mb = document.getElementById('modal-backdrop'); if (mb) mb.style.zIndex = '95';
   document.getElementById('modal-content').innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
       <span style="font-size:15.5px;font-weight:800;">🔔 Notification Settings</span>
-      <button class="icon-btn" onclick="openProfileSettingsModal()">←</button>
+      <button class="icon-btn" onclick="closeModal()">✕</button>
     </div>
     <div class="viewer-row"><span>❤️ Likes Notifications</span><button class="follow-btn" onclick="userSettings.notifLikes=!userSettings.notifLikes;savePref('tn_user_settings',userSettings);openNotifSettingsSub()">${userSettings.notifLikes ? 'ON' : 'OFF'}</button></div>
     <div class="viewer-row"><span>💬 Comments Notifications</span><button class="follow-btn" onclick="userSettings.notifComments=!userSettings.notifComments;savePref('tn_user_settings',userSettings);openNotifSettingsSub()">${userSettings.notifComments ? 'ON' : 'OFF'}</button></div>
     <div class="viewer-row"><span>➕ New Followers Alerts</span><button class="follow-btn" onclick="userSettings.notifFollows=!userSettings.notifFollows;savePref('tn_user_settings',userSettings);openNotifSettingsSub()">${userSettings.notifFollows ? 'ON' : 'OFF'}</button></div>
     <div class="viewer-row"><span>🔴 LIVE Alerts</span><button class="follow-btn" onclick="userSettings.notifLive=!userSettings.notifLive;savePref('tn_user_settings',userSettings);openNotifSettingsSub()">${userSettings.notifLive ? 'ON' : 'OFF'}</button></div>`;
+  document.getElementById('modal-backdrop').classList.add('active');
 };
 
 if (window._allCloudPosts && window._allCloudPosts.length && typeof window.renderCloudHomeAndReels === 'function') {
