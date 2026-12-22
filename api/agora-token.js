@@ -4,7 +4,7 @@ module.exports = async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
   try {
     const body = typeof req.body === 'string' ? JSON.parse(req.body) : (req.body || {});
-    const channel = String(body.channel || '').trim();
+    const channel = String(body.channel || body.channelName || '').trim();
     const uid = Number(body.uid || 0);
     const role = body.role === 'publisher' ? RtcRole.PUBLISHER : RtcRole.SUBSCRIBER;
 
