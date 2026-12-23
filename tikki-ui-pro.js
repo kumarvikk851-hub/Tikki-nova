@@ -348,6 +348,283 @@ window.submitProComment = async function (postDocId, ownerUid) {
 };
 /* ================= 3. HOME FULLSCREEN, HOME FEED (FOLLOW BTN) & REELS ================= */
 function isFollowingUid(uid) {
+  if (!uid) return false;
+  const u = (state.usersList || []).find(x => x.id === uid);
+  if (u) return !!u.youFollow;
+  return !!(window._myFollowsSet && window._myFollowsSet.has(uid));
+}
+
+function getLiveDpForPost(p) {
+  if (!p) return '';
+  const pub = (window._publicProfilesMap && p.uid) ? window._publicProfilesMap[p.uid] : null;
+  if (pub && pub.dpUrl) return pub.dpUrl;
+  const u = (state.usersList || []).find(x => x.id === p.uid);
+  if (u && u.dpUrl) return u.dpUrl;
+  return p.authorDp || '';
+}
+
+function getLiveHandleForPost(p) {
+  if (!p) return '@Creator';
+  const pub = (window._publicProfilesMap && p.uid) ? window._publicProfilesMap[p.uid] : null;
+  return (pub && pub.handle) || p.authorHandle || p.authorName || '@Creator';
+}
+
+function renderOverlaysHtml(ov) {
+  if (!ov) return '';
+  let html = '';
+  if (ov.drawDataUrl) {
+    html += `<img src="${ov.drawDataUrl}" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none;z-index:2;" />`;
+  }
+  if (Array.isArray(ov.items)) {
+    html += ov.items.map(it => {
+      if (it.kind === 'emoji') {
+        return `<div style="position:absolute;left:${it.x}%;top:${it.y}%;transform:translate(-50%,-50%) scale(${it.scale || 1});font-size:48px;pointer-events:none;z-index:3;filter:drop-shadow(0 2px 8px rgba(0,0,0,0.65));">${esc(it.value)}</div>`;
+      }
+      return `<div style="position:absolute;left:${it.x}%;top:${it.y}%;transform:translate(-50%,-50%) scale(${it.scale || 1});color:${esc(it.color || '#ffffff')};font-size:20px;font-weight:900;text-align:center;text-shadow:0 2px 8px rgba(0,0,0,0.85);max-width:85%;pointer-events:none;z-index:3;">${esc(it.value)}</div>`;
+    }).join('');
+  }
+  return html;
+}
+
+function buildUnifiedVideoSlideHtml(p, isFullscreenOverlay) {
+  const myUid = auth.currentUser ? auth.currentUser.uid : '';
+  const key = p.docId || String(p.id);
+  const flt = p.filter || 'none';
+  const mScale = (p.overlays && p.overlays.mediaScale) ? p.overlays.mediaScale : 1;
+  const media = p.type === 'photo'
+    ? `<img src="${p.mediaUrl}" style="width:100%;height:100%;object-fit:cover;filter:${flt};transform:scale(${mScale});" />`
+    : `<video src="${p.mediaUrl}" loop playsinline style="width:100%;height:100%;object-fit:cover;filter:${flt};transform:scale(${mScale});" onclick="this.muted=!this.muted;showToast(this.muted?'🔇 Muted':'🔊 Sound On')"></video>`;
+
+  const liked = Array.isArray(p.likedBy) && myUid && p.likedBy.includes(myUid);
+  const isSaved = savedIds.includes(key);
+  const following = isFollowingUid(p.uid);
+  const liveRoom = getLiveRoomForUid(p.uid);
+  const dpUrl = getLiveDpForPost(p);
+  const handleTxt = getLiveHandleForPost(p);
+  const bottomPos = '24px';
+
+  return `
+    <div class="full-post-slide" id="${isFullscreenOverlay ? 'hfs-' : 'rfs-'}${p.id}" data-pid="${p.id}" data-docid="${esc(p.docId || '')}" data-uid="${esc(p.uid || '')}" style="scroll-snap-stop:always;">
+      ${media}
+      ${renderOverlaysHtml(p.overlays)}
+      <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,0.32) 0%,transparent 22%,transparent 58%,rgba(0,0,0,0.84) 100%);pointer-events:none;z-index:2;"></div>
+
+      <div class="reels-right-rail" style="bottom:${bottomPos};z-index:8;">
+        <div class="reels-avatar-live-wrap" onclick="event.stopPropagation();if(getLiveRoomForUid('${esc(p.uid)}')){window.watchAgoraLive('${esc(p.uid)}');}else{openUserPublicProfile('${esc(p.uid)}');}">
+          <div class="reels-avatar-circle ${liveRoom ? 'live-dp-ring' : ''}" style="${dpUrl ? `background-image:url('${dpUrl}');background-size:cover;background-position:center;` : ''}">${dpUrl ? '' : '👤'}</div>
+          <span class="reels-live-tag" style="display:${liveRoom ? 'inline-block' : 'none'};">LIVE</span>
+        </div>
+
+        <button class="reels-action" onclick="event.stopPropagation();window.toggleCloudPostLike('${esc(key)}')"><span style="font-size:24px;">${liked ? '❤️' : '🤍'}</span><span>${esc(p.likes ?? 0)}</span></button>
+        <button class="reels-action" onclick="event.stopPropagation();window.openCloudPostComments('${esc(key)}')"><span style="font-size:23px;">💬</span><span>${esc(p.comments ?? 0)}</span></button>
+        <button class="reels-action" onclick="event.stopPropagation();window.openCloudPostShare('${esc(key)}')"><span style="font-size:23px;">↗️</span><span>${esc(p.shares ?? 0)}</span></button>
+        <button class="reels-action" data-save-key="${esc(key)}" onclick="event.stopPropagation();window.toggleSaveCloudPost('${esc(key)}')"><span class="save-ic" style="font-size:23px;">${isSaved ? '🔖' : '📑'}</span><span class="save-lbl" style="color:${isSaved ? 'var(--gold)' : '#fff'};">${isSaved ? 'Saved' : 'Save'}</span></button>
+        <button class="reels-action" onclick="event.stopPropagation();window.openVideoGiftModal({uid:'${esc(p.uid)}',name:'${esc(p.authorName || 'Creator')}',handle:'${esc(handleTxt)}',dp:'${esc(dpUrl)}'})"><span style="font-size:23px;">🎁</span><span style="color:var(--gold);">Gift</span></button>
+        ${p.type !== 'photo' ? `<button class="reels-action" onclick="event.stopPropagation();const v=this.closest('.full-post-slide').querySelector('video');if(v){v.muted=!v.muted;showToast(v.muted?'🔇 Sound Muted':'🔊 Sound On');}"><span style="font-size:21px;">🎵</span><span>Sound</span></button>` : ''}
+        <button class="reels-action" onclick="event.stopPropagation();window.openPostThreeDotMenu('${esc(key)}',true)"><span style="font-size:21px;">⋮</span><span>More</span></button>
+        <div class="vinyl-disc" onclick="event.stopPropagation();showToast('🎵 ${esc(p.music || 'Original Sound - Tikki Nova')}')"></div>
+      </div>
+
+      <div class="reels-bottom-info" style="bottom:${bottomPos};z-index:8;">
+        <div class="reels-creator-inline">
+          <div class="mini-avatar" style="width:34px;height:34px;cursor:pointer;${dpUrl ? `background-image:url('${dpUrl}');background-size:cover;background-position:center;` : ''}" onclick="event.stopPropagation();openUserPublicProfile('${esc(p.uid)}')">${dpUrl ? '' : '👤'}</div>
+          <span style="font-size:15px;font-weight:800;cursor:pointer;" onclick="event.stopPropagation();openUserPublicProfile('${esc(p.uid)}')">${esc(handleTxt)}</span>
+          <span style="background:#38bdf8;color:#fff;border-radius:50%;width:16px;height:16px;font-size:10px;display:inline-flex;align-items:center;justify-content:center;font-weight:900;">✓</span>
+          <button class="reels-follow-outline ${following ? 'following' : ''}" data-follow-uid="${esc(p.uid || '')}" style="background:${following ? 'rgba(255,255,255,0.2)' : 'linear-gradient(90deg,#9333ea,#7e22ce)'};border-color:${following ? 'var(--gold)' : 'rgba(255,255,255,0.45)'};border-radius:14px;padding:4px 12px;" onclick="event.stopPropagation();window.handleInlineFollowTap('${esc(p.uid || '')}')">${following ? 'Following ✓' : '+ Follow'}</button>
+        </div>
+        <div class="caption" style="font-size:13px;">${esc(p.caption || '#TikkiNova')}</div>
+        <div class="sound-tag">🎵 ${esc(p.music || 'Original Sound - Tikki Nova')}</div>
+        <div class="reels-watching-line" style="display:${liveRoom ? 'flex' : 'none'};" onclick="event.stopPropagation();if(getLiveRoomForUid('${esc(p.uid)}')) window.watchAgoraLive('${esc(p.uid)}');">
+          <span>👁️ ${liveRoom ? Math.max(1, liveRoom.viewersCount || 1) : 1} watching</span><span style="color:#ef4444;font-size:10px;">●</span><span style="font-weight:800;">LIVE</span>
+        </div>
+      </div>
+    </div>`;
+}
+
+window.handleInlineFollowTap = async function (targetUid) {
+  const myUid = auth.currentUser ? auth.currentUser.uid : '';
+  if (!targetUid) return;
+  if (targetUid === myUid) {
+    showToast('✨ Yeh aapki apni ID hai!');
+    return;
+  }
+  if (typeof window.toggleUserFollow === 'function') {
+    await window.toggleUserFollow(targetUid);
+  }
+  const following = isFollowingUid(targetUid);
+  document.querySelectorAll(`[data-follow-uid="${targetUid}"]`).forEach(btn => {
+    btn.textContent = following ? 'Following ✓' : '+ Follow';
+    btn.classList.toggle('following', following);
+    if (btn.classList.contains('reels-follow-outline')) {
+      btn.style.background = following ? 'rgba(255,255,255,0.2)' : 'linear-gradient(90deg,#9333ea,#7e22ce)';
+      btn.style.borderColor = following ? 'var(--gold)' : 'rgba(255,255,255,0.45)';
+    }
+  });
+};
+
+window.openHomeFullScreenFeed = function (startId, customList) {
+  pauseAllFeedVideos();
+  const base = Array.isArray(customList) && customList.length
+    ? customList
+    : (window._allCloudPosts || []).filter(p => p.mediaUrl && !(state.blockedUsers || []).includes(p.uid) && !hiddenIds.includes(p.docId || String(p.id)));
+  if (!base.length) return;
+
+  let ov = document.getElementById('overlay-profile-posts');
+  if (!ov) {
+    ov = document.createElement('div');
+    ov.id = 'overlay-profile-posts';
+    ov.className = 'full-posts-overlay';
+    document.querySelector('.app-shell').appendChild(ov);
+  }
+  const slides = base.map(p => buildUnifiedVideoSlideHtml(p, true)).join('');
+  ov.innerHTML = `
+    <div style="position:absolute;top:12px;left:14px;right:14px;z-index:12;display:flex;justify-content:space-between;align-items:center;">
+      <span style="background:rgba(0,0,0,0.6);padding:5px 12px;border-radius:16px;font-size:12.5px;font-weight:800;">Tikki Nova Videos</span>
+      <button class="icon-btn" style="background:rgba(0,0,0,0.65);" onclick="closeFullPosts()">✕</button>
+    </div>
+    <div class="full-posts-scroller" id="full-posts-scroller">${slides}</div>`;
+  ov.classList.add('active');
+
+  const scroller = document.getElementById('full-posts-scroller');
+  const target = document.getElementById('hfs-' + startId);
+  if (target) target.scrollIntoView({ behavior: 'auto' });
+  const fv = target ? target.querySelector('video') : null;
+  if (fv) { fv.muted = false; fv.play().catch(() => { fv.muted = true; fv.play().catch(() => {}); }); }
+
+  if (window._postObs) { window._postObs.disconnect(); window._postObs = null; }
+  if (scroller && window.IntersectionObserver) {
+    window._postObs = new IntersectionObserver(entries => {
+      entries.forEach(en => {
+        const vid = en.target.querySelector('video');
+        if (!vid) return;
+        if (en.isIntersecting) { vid.muted = false; vid.play().catch(() => { vid.muted = true; vid.play().catch(() => {}); }); }
+        else vid.pause();
+      });
+    }, { root: scroller, threshold: 0.7 });
+    ov.querySelectorAll('.full-post-slide').forEach(sl => window._postObs.observe(sl));
+  }
+};
+
+window.renderCloudHomeAndReels = function () {
+  const nb = document.getElementById('next-cloud-reel-btn');
+  if (nb) nb.remove();
+  syncSavedProfileUI();
+
+  const posts = (window._allCloudPosts || []).filter(p =>
+    p.mediaUrl && !(state.blockedUsers || []).includes(p.uid) && !hiddenIds.includes(p.docId || String(p.id))
+  );
+  if (!posts.length) return;
+  const myUid = auth.currentUser ? auth.currentUser.uid : '';
+
+  const homeScreen = document.getElementById('screen-home');
+  const staticCard = homeScreen ? homeScreen.querySelector('.feed-card:not(.cloud-home-card)') : null;
+  if (homeScreen) {
+    if (staticCard) staticCard.style.display = 'none';
+    let homeFeed = document.getElementById('home-cloud-feed');
+    if (!homeFeed) {
+      homeFeed = document.createElement('div');
+      homeFeed.id = 'home-cloud-feed';
+      homeScreen.appendChild(homeFeed);
+    }
+    homeFeed.innerHTML = posts.map((p, idx) => {
+      const key = p.docId || String(p.id);
+      const flt = p.filter || 'none';
+      const liked = Array.isArray(p.likedBy) && myUid && p.likedBy.includes(myUid);
+      const isSaved = savedIds.includes(key);
+      const following = isFollowingUid(p.uid);
+      const liveRoom = getLiveRoomForUid(p.uid);
+      const dpUrl = getLiveDpForPost(p);
+      const handleTxt = getLiveHandleForPost(p);
+
+      const media = p.type === 'photo'
+        ? `<img src="${p.mediaUrl}" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;filter:${flt};cursor:pointer;" onclick="openHomeFullScreenFeed('${p.id}')" />`
+        : `<video class="home-feed-vid" src="${p.mediaUrl}" loop muted playsinline style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;filter:${flt};cursor:pointer;" onclick="openHomeFullScreenFeed('${p.id}')"></video>`;
+
+      return `
+        <div class="feed-card cloud-home-card" data-uid="${esc(p.uid || '')}">
+          ${media}
+          ${renderOverlaysHtml(p.overlays)}
+          <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(12,3,28,0.22) 0%,transparent 30%,transparent 58%,rgba(9,2,20,0.88) 100%);pointer-events:none;z-index:2;"></div>
+          <button class="icon-btn" style="position:absolute;top:12px;right:12px;z-index:8;background:rgba(0,0,0,0.55);" onclick="event.stopPropagation();openPostThreeDotMenu('${esc(key)}',false)">⋮</button>
+          ${idx === 0 ? `<div class="daily-checkin-card" style="right:54px;z-index:8;" onclick="claimDailyCheckIn()"><span style="font-size:20px;">🎁</span><div><div class="text-top" id="checkin-title">${state.checkedIn ? 'Claimed ✓' : 'Daily Check In ›'}</div><div class="text-sub" id="checkin-sub">${state.checkedIn ? '+50 Coins Added' : 'Get 50 Coins ›'}</div></div></div>` : ''}
+          <div class="right-rail" style="z-index:8;">
+            <button class="rail-btn" onclick="event.stopPropagation();toggleCloudPostLike('${esc(key)}')"><div class="rail-icon">${liked ? '❤️' : '🤍'}</div><span class="rail-label">${esc(p.likes ?? 0)}</span></button>
+            <button class="rail-btn" onclick="event.stopPropagation();openCloudPostComments('${esc(key)}')"><div class="rail-icon">💬</div><span class="rail-label">${esc(p.comments ?? 0)}</span></button>
+            <button class="rail-btn" onclick="event.stopPropagation();openCloudPostShare('${esc(key)}')"><div class="rail-icon">↗️</div><span class="rail-label">${esc(p.shares ?? 0)}</span></button>
+            <button class="rail-btn" onclick="event.stopPropagation();openVideoGiftModal({uid:'${esc(p.uid)}',name:'${esc(p.authorName || 'Creator')}',handle:'${esc(handleTxt)}',dp:'${esc(dpUrl)}'})"><div class="rail-icon" style="border-color:rgba(250,204,21,0.65);background:rgba(147,51,234,0.45);">🎁</div><span class="rail-label" style="color:var(--gold);">Gift</span></button>
+            <button class="rail-btn" data-save-key="${esc(key)}" onclick="event.stopPropagation();toggleSaveCloudPost('${esc(key)}')"><div class="rail-icon save-ic">${isSaved ? '🔖' : '📑'}</div><span class="rail-label save-lbl" style="color:${isSaved ? 'var(--gold)' : '#fff'};">${isSaved ? 'Saved' : 'Save'}</span></button>
+          </div>
+          <div class="feed-bottom-info" style="z-index:8;">
+            <div class="creator-row">
+              <div style="position:relative;cursor:pointer;" onclick="event.stopPropagation();if(getLiveRoomForUid('${esc(p.uid)}')){window.watchAgoraLive('${esc(p.uid)}');}else{openUserPublicProfile('${esc(p.uid)}');}">
+                <div class="mini-avatar ${liveRoom ? 'live-dp-ring' : ''}" style="${dpUrl ? `background-image:url('${dpUrl}');background-size:cover;background-position:center;` : ''}">${dpUrl ? '' : '👤'}</div>
+                <span class="home-dp-live-tag" style="display:${liveRoom ? 'inline-block' : 'none'};position:absolute;bottom:-5px;left:50%;transform:translateX(-50%);background:#ef4444;color:#fff;font-size:7.5px;font-weight:900;padding:0 4px;border-radius:5px;border:1px solid #fff;">LIVE</span>
+              </div>
+              <span class="handle" style="cursor:pointer;" onclick="event.stopPropagation();openUserPublicProfile('${esc(p.uid)}')">${esc(handleTxt)} <span style="color:#38bdf8;font-size:12px;">✓</span></span>
+              <button class="follow-btn ${following ? 'following' : ''}" data-follow-uid="${esc(p.uid || '')}" onclick="event.stopPropagation();window.handleInlineFollowTap('${esc(p.uid || '')}')">${following ? 'Following ✓' : '+ Follow'}</button>
+            </div>
+            <div class="caption">${esc(p.caption || '')}</div>
+            <div class="sound-tag">🎵 ${esc(p.music || 'Original Sound - Tikki Nova')}</div>
+          </div>
+        </div>`;
+    }).join('');
+
+    if (window._homeFeedObs) { window._homeFeedObs.disconnect(); window._homeFeedObs = null; }
+    if (window.IntersectionObserver) {
+      window._homeFeedObs = new IntersectionObserver(entries => {
+        entries.forEach(en => {
+          const v = en.target.querySelector('video');
+          if (!v) return;
+          if (en.isIntersecting && homeScreen.classList.contains('active')) v.play().catch(() => {});
+          else v.pause();
+        });
+      }, { root: homeScreen, threshold: 0.55 });
+      homeFeed.querySelectorAll('.cloud-home-card').forEach(c => window._homeFeedObs.observe(c));
+    }
+  }
+
+  const stage = document.getElementById('reels-bg-stage');
+  if (stage) {
+    ['reels-default-stage', 'reels-user-video', 'reels-user-img'].forEach(id => {
+      const el = document.getElementById(id); if (el) el.style.display = 'none';
+    });
+    const oldRail = stage.querySelector(':scope > .reels-right-rail');
+    const oldInfo = stage.querySelector(':scope > .reels-bottom-info');
+    if (oldRail) oldRail.style.display = 'none';
+    if (oldInfo) oldInfo.style.display = 'none';
+    const topOv = stage.querySelector('.reels-top-overlay');
+    if (topOv) { topOv.style.position = 'relative'; topOv.style.zIndex = '15'; }
+
+    let feed = document.getElementById('reels-snap-feed');
+    if (!feed) {
+      feed = document.createElement('div');
+      feed.id = 'reels-snap-feed';
+      feed.style.cssText = 'position:absolute;inset:0;overflow-y:auto;scroll-snap-type:y mandatory;overscroll-behavior-y:contain;z-index:5;scrollbar-width:none;';
+      stage.appendChild(feed);
+    }
+    feed.innerHTML = posts.map(p => buildUnifiedVideoSlideHtml(p, false)).join('');
+
+    if (window._reelsSnapObs) { window._reelsSnapObs.disconnect(); window._reelsSnapObs = null; }
+    if (window.IntersectionObserver) {
+      window._reelsSnapObs = new IntersectionObserver(entries => {
+        const reelsActive = document.getElementById('screen-reels')?.classList.contains('active');
+        const anyOverlay = Array.from(document.querySelectorAll('.overlay-screen, .full-posts-overlay')).some(el => el.classList.contains('active'));
+        entries.forEach(en => {
+          const v = en.target.querySelector('video');
+          if (!v) return;
+          if (en.isIntersecting && reelsActive && !anyOverlay) {
+            v.muted = false;
+            v.play().catch(() => { v.muted = true; v.play().catch(() => {}); });
+          } else {
+            v.pause();
+          }
+        });
+      }, { root: feed, threshold: 0.65 });
+      feed.querySelectorAll('.full-post-slide').forEach(sl => window._reelsSnapObs.observe(sl));
+    }
+  }
+};
+function isFollowingUid(uid) {
   const u = (state.usersList || []).find(x => x.id === uid);
   return !!(u && u.youFollow);
 }
@@ -1236,9 +1513,9 @@ const _edBgs = [
 
 function createEditorState(kind) {
   return {
-    kind, mediaUrl: '', mediaType: '', filter: 'none',
+    kind, mediaUrl: '', mediaType: '', filter: 'none', arEffect: 'none',
     music: kind === 'story' ? 'Tikki Nova Beat 🎶' : 'Original Sound - Tikki Nova',
-    bgIdx: 0, mediaScale: 1, caption: '', privacy: 'Public',
+    bgIdx: 0, mediaScale: 1, caption: '', captionConfirmed: false, privacy: 'Public',
     trimStart: 0, trimEnd: 0, items: [], selectedId: null,
     drawStrokes: [], drawMode: false, drawColor: '#facc15',
     camFacing: 'user', captureMode: 'video',
@@ -1253,6 +1530,7 @@ function stopEditorCamera(kind) {
   const ed = getEd(kind);
   clearInterval(ed.recTimer);
   ed.recording = false;
+  if (typeof window._stopArLoop === 'function') window._stopArLoop(kind);
   const ov = document.getElementById(kind === 'reel' ? 'overlay-video-studio' : 'overlay-story-studio');
   const camV = ov?.querySelector('.ed-cam-video');
   if (camV && camV.srcObject) {
@@ -1269,13 +1547,16 @@ function buildProEditorDom(kind) {
   if (!ov) return null;
   const isReel = kind === 'reel';
   const titleHtml = isReel ? 'Shoot &amp; <span style="color:#facc15;">Edit</span>' : 'Create <span style="color:#facc15;">Story</span>';
-  const postTxt = isReel ? 'Post Now ➤' : 'Post Story ➤';
+  const topActionBtn = isReel
+    ? `<button class="gold-btn" style="width:auto;padding:7px 16px;font-size:12.5px;border-radius:20px;box-shadow:0 4px 14px rgba(250,204,21,0.35);" onclick="window.edOpenCaptionPage()">Next ➤</button>`
+    : `<button class="gold-btn" style="width:auto;padding:7px 14px;font-size:12px;border-radius:20px;box-shadow:0 4px 14px rgba(250,204,21,0.35);" onclick="window.edPublish('story')">Post Story ➤</button>`;
 
   ov.innerHTML = `
     <div class="ed-stage" style="position:relative;flex:1;width:100%;height:100%;overflow:hidden;background:${_edBgs[0]};touch-action:none;user-select:none;">
       <video class="ed-cam-video" autoplay muted playsinline style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:none;z-index:1;"></video>
       <video class="ed-media-video" autoplay loop playsinline style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:none;z-index:1;"></video>
       <img class="ed-media-img" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:none;z-index:1;" alt="Preview" />
+      <canvas class="ed-ar-canvas" style="position:absolute;inset:0;width:100%;height:100%;z-index:3;pointer-events:none;"></canvas>
       <canvas class="ed-draw-canvas" style="position:absolute;inset:0;width:100%;height:100%;z-index:4;pointer-events:none;"></canvas>
       <div class="ed-items-layer" style="position:absolute;inset:0;z-index:6;pointer-events:none;"></div>
 
@@ -1287,28 +1568,29 @@ function buildProEditorDom(kind) {
       <div style="position:absolute;top:0;left:0;right:0;z-index:15;display:flex;align-items:center;justify-content:space-between;padding:12px 14px;background:linear-gradient(180deg,rgba(0,0,0,0.68),transparent);">
         <button class="icon-btn" style="background:rgba(15,5,32,0.72);border:1px solid rgba(255,255,255,0.22);" onclick="window.edClose('${kind}')">✕</button>
         <div style="font-size:16px;font-weight:900;text-shadow:0 2px 6px #000;">${titleHtml}</div>
-        <button class="gold-btn" style="width:auto;padding:7px 14px;font-size:12px;border-radius:20px;box-shadow:0 4px 14px rgba(250,204,21,0.35);" onclick="window.edPublish('${kind}')">${postTxt}</button>
+        ${topActionBtn}
       </div>
 
       <div class="ed-music-pill" style="position:absolute;top:58px;left:14px;z-index:12;background:rgba(0,0,0,0.62);border:1px solid rgba(250,204,21,0.65);padding:4px 10px;border-radius:16px;font-size:11px;font-weight:700;color:#fde047;max-width:65%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">🎵 ${esc(getEd(kind).music)}</div>
 
-      <div class="ed-right-rail" style="position:absolute;right:10px;top:64px;z-index:15;display:flex;flex-direction:column;gap:9px;align-items:center;">
+      <div class="ed-right-rail" style="position:absolute;right:10px;top:60px;z-index:15;display:flex;flex-direction:column;gap:7px;align-items:center;max-height:calc(100% - 170px);overflow-y:auto;scrollbar-width:none;">
         ${[
           ['Aa', 'Text', `window.edOpenText('${kind}')`],
           ['😊', 'Stickers', `window.edOpenStickers('${kind}')`],
           ['🎵', 'Music', `window.edOpenMusic('${kind}')`],
-          ['✨', 'Effects', `window.edOpenEffects('${kind}')`],
+          ['🎨', 'Filters', `window.edOpenFilters('${kind}')`],
+          ['🎭', 'Effects', `window.edOpenEffects('${kind}')`],
           ['〰️', 'Draw', `window.edToggleDraw('${kind}')`],
           ['⬇️', 'Save', `window.edSaveDownload('${kind}')`],
           ['⋯', 'More', `window.edOpenMore('${kind}')`]
         ].map(([ic, lbl, fn]) => `
-          <button onclick="${fn}" style="background:none;border:none;color:#fff;display:flex;flex-direction:column;align-items:center;gap:2px;cursor:pointer;">
-            <span style="width:40px;height:40px;border-radius:50%;background:rgba(15,5,32,0.72);border:1px solid rgba(255,255,255,0.28);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;font-size:${ic === 'Aa' ? '14px;font-weight:900' : '17px'};">${ic}</span>
-            <span style="font-size:10px;font-weight:700;text-shadow:0 1px 4px #000;">${lbl}</span>
+          <button onclick="${fn}" style="background:none;border:none;color:#fff;display:flex;flex-direction:column;align-items:center;gap:2px;cursor:pointer;flex-shrink:0;">
+            <span style="width:38px;height:38px;border-radius:50%;background:rgba(15,5,32,0.72);border:1px solid rgba(255,255,255,0.28);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;font-size:${ic === 'Aa' ? '13px;font-weight:900' : '16px'};">${ic}</span>
+            <span style="font-size:9.5px;font-weight:700;text-shadow:0 1px 4px #000;">${lbl}</span>
           </button>`).join('')}
       </div>
 
-      <div class="ed-zoom-controls" style="display:none;position:absolute;left:14px;bottom:100px;z-index:16;background:rgba(15,5,32,0.82);border:1px solid rgba(255,255,255,0.25);border-radius:20px;padding:4px 8px;gap:8px;align-items:center;">
+      <div class="ed-zoom-controls" style="display:none;position:absolute;left:14px;bottom:104px;z-index:16;background:rgba(15,5,32,0.82);border:1px solid rgba(255,255,255,0.25);border-radius:20px;padding:4px 8px;gap:8px;align-items:center;">
         <button class="t-chip" style="padding:3px 9px;" onclick="window.edZoomSelected('${kind}',-0.18)">➖</button>
         <span style="font-size:10.5px;font-weight:800;color:#fde047;">Zoom</span>
         <button class="t-chip" style="padding:3px 9px;" onclick="window.edZoomSelected('${kind}',0.18)">➕</button>
@@ -1329,7 +1611,7 @@ function buildProEditorDom(kind) {
       </div>
 
       <div class="ed-shutter-bar" style="position:absolute;left:12px;right:12px;bottom:18px;z-index:14;display:flex;flex-direction:column;align-items:center;gap:8px;">
-        <div style="display:flex;gap:8px;">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;">
           <button class="t-chip active" onclick="window.edOpenGalleryPick('${kind}')">📁 Gallery</button>
           ${isReel ? `<button class="t-chip ed-mode-vid active" onclick="window.edSetCaptureMode('${kind}','video')">🎬 Video</button>` : ''}
           ${isReel ? `<button class="t-chip ed-mode-pho" onclick="window.edSetCaptureMode('${kind}','photo')">📸 Photo</button>` : ''}
@@ -1338,12 +1620,34 @@ function buildProEditorDom(kind) {
         ${isReel ? `<button class="rec-btn ed-rec-btn" onclick="window.edShutter('${kind}')">REC</button>` : ''}
       </div>
 
-      <div class="ed-sub-drawer" style="display:none;position:absolute;left:10px;right:10px;bottom:14px;z-index:20;background:rgba(18,6,38,0.95);border:1.5px solid #a855f7;border-radius:20px;padding:12px;backdrop-filter:blur(10px);"></div>
+      <div class="ed-sub-drawer" style="display:none;position:absolute;left:10px;right:10px;bottom:14px;z-index:20;background:rgba(18,6,38,0.95);border:1.5px solid #a855f7;border-radius:20px;padding:12px;backdrop-filter:blur(10px);max-height:55%;overflow-y:auto;"></div>
 
-      <div class="ed-trash-zone" style="display:none;position:absolute;left:18px;right:18px;bottom:16px;height:68px;z-index:22;border-radius:20px;border:2px dashed rgba(244,63,94,0.85);background:rgba(127,29,29,0.55);backdrop-filter:blur(6px);align-items:center;justify-content:center;flex-direction:column;gap:2px;transition:transform 0.15s,background 0.15s;">
-        <span style="font-size:22px;">🗑️</span>
-        <span style="font-size:11.5px;font-weight:800;color:#fecdd3;">Drag to Delete</span>
+      <div class="ed-trash-zone" style="display:none;position:absolute;left:18px;right:18px;bottom:16px;height:74px;z-index:25;border-radius:20px;border:2px dashed rgba(244,63,94,0.9);background:rgba(127,29,29,0.62);backdrop-filter:blur(6px);align-items:center;justify-content:center;flex-direction:column;gap:2px;transition:transform 0.15s,background 0.15s;">
+        <span style="font-size:24px;">🗑️</span>
+        <span style="font-size:12px;font-weight:800;color:#fecdd3;">Drag to Delete</span>
       </div>
+
+      ${isReel ? `
+      <div class="ed-caption-page" style="display:none;position:absolute;inset:0;z-index:30;background:linear-gradient(180deg,#1a0638,#090214);flex-direction:column;padding:16px;overflow-y:auto;">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;">
+          <button class="icon-btn" onclick="window.edCloseCaptionPage()">←</button>
+          <div style="font-size:16px;font-weight:900;">Add <span style="color:#facc15;">Caption</span></div>
+          <div style="width:34px;"></div>
+        </div>
+        <div class="card-box" style="padding:14px;margin-bottom:14px;">
+          <div style="font-size:12px;font-weight:800;color:var(--gold);margin-bottom:8px;">📝 Apna Caption Likhein (@tikki.nova#❤ Fixed Hai)</div>
+          <div style="background:#0d031f;border:1.5px solid rgba(168,85,247,0.55);border-radius:14px;padding:10px 12px;">
+            <div style="display:inline-flex;align-items:center;gap:4px;background:linear-gradient(90deg,#9333ea,#ec4899);color:#fff;font-size:13px;font-weight:900;padding:4px 10px;border-radius:10px;margin-bottom:8px;user-select:none;">🔒 @tikki.nova#❤</div>
+            <textarea class="input-field" id="ed-cap-user-inp" rows="3" style="margin-bottom:0;border:none;padding:4px 0;background:transparent;font-size:14px;" placeholder="Yahan apna caption likhein..."></textarea>
+          </div>
+          <button class="primary-btn" id="ed-cap-ok-btn" style="margin-top:12px;" onclick="window.edConfirmCaptionOk()">✓ OK</button>
+        </div>
+        <div id="ed-cap-ready-box" style="display:none;" class="card-box">
+          <div style="font-size:11.5px;color:#4ade80;font-weight:800;margin-bottom:6px;">✓ Caption Ready to Post:</div>
+          <div id="ed-cap-full-preview" style="font-size:14px;color:#fff;font-weight:700;line-height:1.4;margin-bottom:14px;word-break:break-word;"></div>
+          <button class="gold-btn" id="ed-cap-post-btn" style="font-size:14.5px;padding:13px;" onclick="window.edPublish('reel')">🚀 Post Now ➤</button>
+        </div>
+      </div>` : ''}
     </div>`;
 
   bindEditorTouchInteractions(kind);
@@ -1445,8 +1749,8 @@ function updateEditorMediaView(kind) {
     camV.style.filter = ed.filter || 'none';
     camV.style.transform = ed.camFacing === 'user' ? 'scaleX(-1)' : 'none';
   }
-}
-/* ================= 8. EDITOR GESTURES (DRAG, PINCH ZOOM, TRASH, TOOLS) ================= */
+} 
+/* ================= 8. EDITOR GESTURES (DRAG, PINCH ZOOM, TRASH, 10 FILTERS & 14 AR EFFECTS) ================= */
 function bindEditorTouchInteractions(kind) {
   const ov = document.getElementById(kind === 'reel' ? 'overlay-video-studio' : 'overlay-story-studio');
   const stage = ov?.querySelector('.ed-stage');
@@ -1496,7 +1800,7 @@ function bindEditorTouchInteractions(kind) {
       dragItem = ed.items.find(x => x.id === id) || null;
       renderEditorItems(kind);
       if (trash) trash.style.display = 'flex';
-    } else if (!e.target.closest('button') && !e.target.closest('.ed-sub-drawer') && !e.target.closest('.ed-zoom-controls') && !e.target.closest('.ed-shutter-bar')) {
+    } else if (!e.target.closest('button') && !e.target.closest('.ed-sub-drawer') && !e.target.closest('.ed-zoom-controls') && !e.target.closest('.ed-shutter-bar') && !e.target.closest('.ed-caption-page')) {
       if (ed.selectedId) { ed.selectedId = null; renderEditorItems(kind); }
     }
   }, { passive: true });
@@ -1534,15 +1838,15 @@ function bindEditorTouchInteractions(kind) {
     if (dragItem && e.touches.length === 1) {
       e.preventDefault();
       const t = e.touches[0];
-      dragItem.x = Math.max(6, Math.min(94, ((t.clientX - rect.left) / rect.width) * 100));
-      dragItem.y = Math.max(10, Math.min(92, ((t.clientY - rect.top) / rect.height) * 100));
+      dragItem.x = Math.max(4, Math.min(96, ((t.clientX - rect.left) / rect.width) * 100));
+      dragItem.y = Math.max(6, Math.min(94, ((t.clientY - rect.top) / rect.height) * 100));
       const el = stage.querySelector(`.ed-drag-item[data-id="${dragItem.id}"]`);
       if (el) { el.style.left = dragItem.x + '%'; el.style.top = dragItem.y + '%'; }
       if (trash) {
         const tr = trash.getBoundingClientRect();
-        const over = t.clientY >= tr.top - 10;
-        trash.style.background = over ? 'rgba(239,68,68,0.88)' : 'rgba(127,29,29,0.55)';
-        trash.style.transform = over ? 'scale(1.04)' : 'scale(1)';
+        const over = t.clientY >= tr.top - 24;
+        trash.style.background = over ? 'rgba(239,68,68,0.92)' : 'rgba(127,29,29,0.62)';
+        trash.style.transform = over ? 'scale(1.05)' : 'scale(1)';
         dragItem._overTrash = over;
       }
     }
@@ -1563,7 +1867,7 @@ function bindEditorTouchInteractions(kind) {
     }
     if (trash) {
       trash.style.display = 'none';
-      trash.style.background = 'rgba(127,29,29,0.55)';
+      trash.style.background = 'rgba(127,29,29,0.62)';
       trash.style.transform = 'scale(1)';
     }
   };
@@ -1584,14 +1888,14 @@ function bindEditorTouchInteractions(kind) {
   window.addEventListener('mousemove', e => {
     if (!dragItem) return;
     const rect = stage.getBoundingClientRect();
-    dragItem.x = Math.max(6, Math.min(94, ((e.clientX - rect.left) / rect.width) * 100));
-    dragItem.y = Math.max(10, Math.min(92, ((e.clientY - rect.top) / rect.height) * 100));
+    dragItem.x = Math.max(4, Math.min(96, ((e.clientX - rect.left) / rect.width) * 100));
+    dragItem.y = Math.max(6, Math.min(94, ((e.clientY - rect.top) / rect.height) * 100));
     const el = stage.querySelector(`.ed-drag-item[data-id="${dragItem.id}"]`);
     if (el) { el.style.left = dragItem.x + '%'; el.style.top = dragItem.y + '%'; }
     if (trash) {
       const tr = trash.getBoundingClientRect();
-      const over = e.clientY >= tr.top - 10;
-      trash.style.background = over ? 'rgba(239,68,68,0.88)' : 'rgba(127,29,29,0.55)';
+      const over = e.clientY >= tr.top - 24;
+      trash.style.background = over ? 'rgba(239,68,68,0.92)' : 'rgba(127,29,29,0.62)';
       dragItem._overTrash = over;
     }
   });
@@ -1647,12 +1951,12 @@ window.edAddTextItem = function (kind) {
   window.edCloseDrawer(kind);
   renderEditorItems(kind);
   updateEditorMediaView(kind);
-  showToast('👆 Ungli se drag & 2 ungliyon se zoom karein!');
+  showToast('👆 Ungli se drag & Drag-to-Delete box mein daal sakte hain!');
 };
 
 window.edOpenStickers = function (kind) {
   getEd(kind).drawMode = false;
-  const list = ['😍', '🔥', '👑', '❤️', '💃', '✨', '🎉', '🥳', '🌹', '💎', '🦋', '😎', '🫶', '🎶', '💯', '🤩'];
+  const list = ['😍', '🔥', '👑', '❤️', '💃', '✨', '🎉', '🥳', '🌹', '💎', '🦋', '😎', '🫶', '🎶', '💯', '🤩', '🐶', '🐱', '🐰', '😇', '😈', '🤡', '💋', '🌈'];
   openSubDrawer(kind, `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
       <span style="font-size:13.5px;font-weight:800;">😊 Stickers &amp; Emoji</span>
@@ -1692,18 +1996,63 @@ window.edSetMusic = function (kind, track) {
   showToast('🎵 ' + track);
 };
 
-window.edOpenEffects = function (kind) {
-  const flts = [['✨ Normal', 'none'], ['💜 Neon', 'saturate(1.85) hue-rotate(25deg)'], ['🌟 Gold', 'sepia(0.5) saturate(1.6)'], ['🎬 B&W', 'grayscale(1) contrast(1.25)'], ['🔥 Warm', 'contrast(1.25) saturate(1.6) brightness(1.05)'], ['❄️ Cool', 'hue-rotate(180deg) saturate(1.3)']];
+window.edOpenFilters = function (kind) {
+  const flts = [
+    ['✨ Normal', 'none'],
+    ['💜 Neon Pop', 'saturate(1.85) hue-rotate(25deg) contrast(1.1)'],
+    ['🌟 Golden Hour', 'sepia(0.5) saturate(1.6) brightness(1.05)'],
+    ['🎬 Classic B&W', 'grayscale(1) contrast(1.25)'],
+    ['🔥 Warm Sunset', 'contrast(1.25) saturate(1.65) brightness(1.06) sepia(0.2)'],
+    ['❄️ Cool Ice', 'hue-rotate(180deg) saturate(1.3) brightness(1.04)'],
+    ['🌸 Soft Pink', 'hue-rotate(320deg) saturate(1.5) brightness(1.08)'],
+    ['🎞️ Vintage Retro', 'sepia(0.75) contrast(1.15) brightness(0.95)'],
+    ['💎 Crystal HD', 'contrast(1.35) saturate(1.35) brightness(1.06)'],
+    ['🌙 Cyber Night', 'hue-rotate(225deg) saturate(1.9) contrast(1.2)']
+  ];
   openSubDrawer(kind, `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-      <span style="font-size:13.5px;font-weight:800;">✨ Filters &amp; Effects</span>
+      <span style="font-size:13.5px;font-weight:800;">🎨 10 Pro Filters</span>
       <button class="icon-btn" style="width:28px;height:28px;" onclick="window.edCloseDrawer('${kind}')">✕</button>
     </div>
-    <div style="display:flex;flex-wrap:wrap;gap:6px;">
-      ${flts.map(([n, f]) => `<button class="t-chip ${getEd(kind).filter === f ? 'active' : ''}" onclick="window.edSetFilter('${kind}','${f}')">${n}</button>`).join('')}
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+      ${flts.map(([n, f]) => `<button class="t-chip ${getEd(kind).filter === f ? 'active' : ''}" style="justify-content:center;padding:8px;" onclick="window.edSetFilter('${kind}','${f}')">${n}</button>`).join('')}
     </div>`);
 };
-window.edSetFilter = function (kind, f) { getEd(kind).filter = f; updateEditorMediaView(kind); window.edCloseDrawer(kind); };
+window.edSetFilter = function (kind, f) { getEd(kind).filter = f; updateEditorMediaView(kind); window.edCloseDrawer(kind); showToast('🎨 Filter Applied!'); };
+
+window.edOpenEffects = function (kind) {
+  const effs = [
+    ['❌ None', 'none'],
+    ['👑 Crown', 'crown'],
+    ['😍 Heart Eyes', 'heart_eyes'],
+    ['🐶 Funny Dog', 'dog'],
+    ['🐱 Cute Cat', 'cat'],
+    ['🐰 Bunny Ears', 'bunny'],
+    ['😎 Cool Shades', 'shades'],
+    ['😈 Devil Horns', 'devil'],
+    ['😇 Angel Halo', 'halo'],
+    ['🤡 Funny Clown', 'clown'],
+    ['🤩 Star Eyes', 'star_eyes'],
+    ['💕 Blush Hearts', 'blush_hearts'],
+    ['🥳 Party Hat', 'party_hat'],
+    ['🔥 Fire Aura', 'fire'],
+    ['✨ Sparkles', 'sparkles']
+  ];
+  openSubDrawer(kind, `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+      <span style="font-size:13.5px;font-weight:800;">🎭 Face &amp; Funny Camera Effects</span>
+      <button class="icon-btn" style="width:28px;height:28px;" onclick="window.edCloseDrawer('${kind}')">✕</button>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;">
+      ${effs.map(([n, id]) => `<button class="t-chip ${getEd(kind).arEffect === id ? 'active' : ''}" style="justify-content:center;padding:8px 4px;font-size:10.5px;" onclick="window.edSetArEffect('${kind}','${id}')">${n}</button>`).join('')}
+    </div>`);
+};
+window.edSetArEffect = function (kind, eff) {
+  getEd(kind).arEffect = eff;
+  window.edCloseDrawer(kind);
+  if (typeof window._startArLoop === 'function') window._startArLoop(kind);
+  showToast(eff === 'none' ? 'Effect Removed' : '🎭 Face Effect Active!');
+};
 
 window.edToggleDraw = function (kind, forceVal) {
   const ed = getEd(kind);
@@ -1772,8 +2121,8 @@ window.edHandleFile = function (kind, e) {
     showToast('📸 Photo loaded! 2 ungliyon se zoom kar sakte hain');
   }
   updateEditorMediaView(kind);
+  if (ed.arEffect && ed.arEffect !== 'none' && typeof window._startArLoop === 'function') window._startArLoop(kind);
 };
-/* ================= 9. EDITOR CAMERA, PUBLISH, SETTINGS & REALTIME LISTENERS ================= */
 window.edOpenMore = function (kind) {
   const ed = getEd(kind);
   const isReel = kind === 'reel';
@@ -2088,7 +2437,711 @@ window.showMyStoryAt = function (idx) {
 window.showOtherStoryAt = function (idx) {
   const list = window._viewingOtherStories || [];
   if (idx < 0) idx = 0; if (idx >= list.length) { closeStoryScreen(); return; }
+/* ================= 9. EDITOR CAMERA, SINGLE-LINE TRIM, CAPTION PAGE, AR EFFECTS & PUBLISH ================= */
+window.edDeleteMedia = function (kind) {
+  const ed = getEd(kind);
+  stopEditorCamera(kind);
+  ed.mediaUrl = '';
+  ed.mediaType = '';
+  ed.trimStart = 0;
+  ed.trimEnd = 0;
+  ed.mediaScale = 1;
+  const ov = document.getElementById(kind === 'reel' ? 'overlay-video-studio' : 'overlay-story-studio');
+  const medV = ov?.querySelector('.ed-media-video');
+  const medI = ov?.querySelector('.ed-media-img');
+  const camV = ov?.querySelector('.ed-cam-video');
+  if (medV) { medV.pause(); medV.src = ''; medV.style.display = 'none'; }
+  if (medI) { medI.src = ''; medI.style.display = 'none'; }
+  if (camV) { camV.style.display = 'none'; }
+  window.edCloseDrawer(kind);
+  updateEditorMediaView(kind);
+  if (kind === 'reel') window.edStartCamera('reel');
+  showToast('🗑️ Photo/Video Deleted! Naya shoot ya gallery se chunein');
+};
+
+window.edOpenMore = function (kind) {
+  const ed = getEd(kind);
+  const isReel = kind === 'reel';
+  const trimRow = ed.mediaType === 'video'
+    ? `<button class="follow-btn" style="width:100%;padding:10px;background:#230c4a;margin-bottom:8px;" onclick="window.edOpenTrim('${kind}')">✂️ Trim Video (Time Cut)</button>` : '';
+  const delRow = ed.mediaUrl
+    ? `<button class="follow-btn" style="width:100%;padding:10px;background:rgba(239,68,68,0.22);border-color:#ef4444;color:#fca5a5;margin-bottom:8px;" onclick="window.edDeleteMedia('${kind}')">🗑️ Delete Photo / Video</button>` : '';
+  openSubDrawer(kind, `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+      <span style="font-size:14px;font-weight:800;">⋯ More Options</span>
+      <button class="icon-btn" style="width:28px;height:28px;" onclick="window.edCloseDrawer('${kind}')">✕</button>
+    </div>
+    <button class="follow-btn" style="width:100%;padding:10px;background:#230c4a;margin-bottom:8px;" onclick="window.edOpenGalleryPick('${kind}')">📁 Phone Gallery (Photo / Video)</button>
+    ${isReel ? `<button class="follow-btn" style="width:100%;padding:10px;background:#230c4a;margin-bottom:8px;" onclick="window.edCloseDrawer('${kind}');window.edStartCamera('${kind}')">📷 Open Camera / Re-Shoot</button>` : ''}
+    ${trimRow}
+    ${delRow}
+    ${isReel
+      ? `<button class="follow-btn" style="width:100%;padding:10px;background:#230c4a;margin-bottom:0;" onclick="window.edCycleBg('${kind}')">🎨 Change Background Color</button>`
+      : `<button class="follow-btn" style="width:100%;padding:10px;background:#230c4a;margin-bottom:0;" onclick="window.edTogglePrivacy('${kind}')">🔒 Story Privacy: ${esc(ed.privacy)}</button>`
+    }`);
+};
+window.edCycleBg = function (kind) { const ed = getEd(kind); ed.bgIdx = (ed.bgIdx + 1) % _edBgs.length; updateEditorMediaView(kind); };
+window.edTogglePrivacy = function (kind) { const ed = getEd(kind); ed.privacy = ed.privacy === 'Public' ? 'Followers' : 'Public'; window.edOpenMore(kind); };
+
+window.edOpenTrim = function (kind) {
+  const ed = getEd(kind);
+  const ov = document.getElementById(kind === 'reel' ? 'overlay-video-studio' : 'overlay-story-studio');
+  const medV = ov?.querySelector('.ed-media-video');
+  const dur = (medV && medV.duration && isFinite(medV.duration)) ? Math.max(2, Math.floor(medV.duration)) : 30;
+  if (!ed.trimEnd || ed.trimEnd > dur) ed.trimEnd = dur;
+  if (ed.trimStart >= ed.trimEnd) ed.trimStart = Math.max(0, ed.trimEnd - 1);
+
+  openSubDrawer(kind, `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+      <span style="font-size:13.5px;font-weight:800;">✂️ Trim Video (<span id="ed-trim-lbl-${kind}">${ed.trimStart}s – ${ed.trimEnd}s</span>)</span>
+      <button class="icon-btn" style="width:28px;height:28px;" onclick="window.edCloseDrawer('${kind}')">✕</button>
+    </div>
+    <div style="font-size:11px;color:#d8b4fe;margin-bottom:10px;">Aage aur piche se ungli se khiskakar video chhota-bada karein:</div>
+    <div id="ed-trim-track-${kind}" style="position:relative;height:36px;display:flex;align-items:center;touch-action:none;user-select:none;padding:0 10px;">
+      <div style="position:relative;width:100%;height:8px;background:rgba(255,255,255,0.22);border-radius:8px;">
+        <div id="ed-trim-fill-${kind}" style="position:absolute;top:0;bottom:0;background:linear-gradient(90deg,#a855f7,#facc15);border-radius:8px;"></div>
+        <div id="ed-trim-hL-${kind}" style="position:absolute;top:50%;width:24px;height:24px;border-radius:50%;background:#ffffff;border:3px solid #9333ea;transform:translate(-50%,-50%);box-shadow:0 2px 8px #000;cursor:grab;"></div>
+        <div id="ed-trim-hR-${kind}" style="position:absolute;top:50%;width:24px;height:24px;border-radius:50%;background:#facc15;border:3px solid #9333ea;transform:translate(-50%,-50%);box-shadow:0 2px 8px #000;cursor:grab;"></div>
+      </div>
+    </div>
+    <div style="display:flex;justify-content:space-between;font-size:11px;color:#c4b5fd;margin-top:4px;">
+      <span>0s</span><span>${dur}s</span>
+    </div>`);
+
+  const track = document.getElementById(`ed-trim-track-${kind}`);
+  const fill = document.getElementById(`ed-trim-fill-${kind}`);
+  const hL = document.getElementById(`ed-trim-hL-${kind}`);
+  const hR = document.getElementById(`ed-trim-hR-${kind}`);
+  const lbl = document.getElementById(`ed-trim-lbl-${kind}`);
+
+  const paintTrim = () => {
+    const pL = (ed.trimStart / dur) * 100;
+    const pR = (ed.trimEnd / dur) * 100;
+    if (hL) hL.style.left = pL + '%';
+    if (hR) hR.style.left = pR + '%';
+    if (fill) { fill.style.left = pL + '%'; fill.style.width = Math.max(2, pR - pL) + '%'; }
+    if (lbl) lbl.textContent = `${ed.trimStart}s – ${ed.trimEnd}s`;
+  };
+  paintTrim();
+
+  let activeHandle = null;
+  const moveHandle = clientX => {
+    if (!activeHandle || !track) return;
+    const r = track.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (clientX - r.left) / (r.width || 1)));
+    const sec = Math.round(ratio * dur);
+    if (activeHandle === 'L') {
+      ed.trimStart = Math.min(sec, ed.trimEnd - 1);
+      if (medV) medV.currentTime = ed.trimStart;
+    } else {
+      ed.trimEnd = Math.max(sec, ed.trimStart + 1);
+    }
+    paintTrim();
+  };
+
+  if (track) {
+    track.addEventListener('touchstart', e => {
+      const t = e.touches && e.touches[0]; if (!t) return;
+      const r = track.getBoundingClientRect();
+      const tapSec = ((t.clientX - r.left) / (r.width || 1)) * dur;
+      activeHandle = Math.abs(tapSec - ed.trimStart) <= Math.abs(tapSec - ed.trimEnd) ? 'L' : 'R';
+      moveHandle(t.clientX);
+    }, { passive: true });
+    track.addEventListener('touchmove', e => {
+      const t = e.touches && e.touches[0]; if (!t || !activeHandle) return;
+      e.preventDefault(); moveHandle(t.clientX);
+    }, { passive: false });
+    track.addEventListener('touchend', () => { activeHandle = null; });
+    track.addEventListener('mousedown', e => {
+      const r = track.getBoundingClientRect();
+      const tapSec = ((e.clientX - r.left) / (r.width || 1)) * dur;
+      activeHandle = Math.abs(tapSec - ed.trimStart) <= Math.abs(tapSec - ed.trimEnd) ? 'L' : 'R';
+      moveHandle(e.clientX);
+    });
+    window.addEventListener('mousemove', e => { if (activeHandle) moveHandle(e.clientX); });
+    window.addEventListener('mouseup', () => { activeHandle = null; });
+  }
+};
+
+/* ---------- FACE AR & FUNNY CAMERA EFFECTS ENGINE ---------- */
+let _faceLmPromise = null;
+let _faceLmInst = null;
+let _arRaf = { reel: null, story: null };
+let _arCompRaf = { reel: null, story: null };
+
+async function ensureFaceLandmarker() {
+  if (_faceLmInst) return _faceLmInst;
+  if (!_faceLmPromise) {
+    _faceLmPromise = (async () => {
+      try {
+        const vision = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
+        const fileset = await vision.FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+        _faceLmInst = await vision.FaceLandmarker.createFromOptions(fileset, {
+          baseOptions: {
+            modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',
+            delegate: 'GPU'
+          },
+          runningMode: 'IMAGE',
+          numFaces: 1
+        });
+        return _faceLmInst;
+      } catch {
+        return null;
+      }
+    })();
+  }
+  return _faceLmPromise;
+}
+
+function drawArOverlayOnCtx(ctx, W, H, eff, lm, mirror, tNow) {
+  if (!eff || eff === 'none') return;
+  const pt = idx => {
+    if (!lm || !lm[idx]) return null;
+    return { x: (mirror ? (1 - lm[idx].x) : lm[idx].x) * W, y: lm[idx].y * H };
+  };
+  const topHead = pt(10) || { x: W * 0.5, y: H * 0.30 };
+  const lEye = pt(159) || { x: W * 0.42, y: H * 0.42 };
+  const rEye = pt(386) || { x: W * 0.58, y: H * 0.42 };
+  const nose = pt(1) || { x: W * 0.5, y: H * 0.49 };
+  const lCheek = pt(50) || { x: W * 0.36, y: H * 0.51 };
+  const rCheek = pt(280) || { x: W * 0.64, y: H * 0.51 };
+  const lSide = pt(234) || { x: W * 0.30, y: H * 0.44 };
+  const rSide = pt(454) || { x: W * 0.70, y: H * 0.44 };
+
+  const faceW = Math.max(W * 0.24, Math.hypot(rSide.x - lSide.x, rSide.y - lSide.y));
+  const angle = Math.atan2(rEye.y - lEye.y, rEye.x - lEye.x);
+  const pulse = 1 + Math.sin(tNow * 0.008) * 0.08;
+
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  const drawRotated = (cx, cy, fn) => {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(angle);
+    fn();
+    ctx.restore();
+  };
+
+  if (eff === 'crown') {
+    drawRotated(topHead.x, topHead.y - faceW * 0.28, () => {
+      ctx.font = `${Math.round(faceW * 0.52 * pulse)}px sans-serif`;
+      ctx.fillText('👑', 0, 0);
+    });
+  } else if (eff === 'heart_eyes') {
+    const sz = Math.round(faceW * 0.24 * pulse);
+    ctx.font = `${sz}px sans-serif`;
+    ctx.fillText('❤️', lEye.x, lEye.y);
+    ctx.fillText('❤️', rEye.x, rEye.y);
+    for (let i = 0; i < 4; i++) {
+      const fy = ((tNow * 0.08 + i * 70) % (H * 0.4));
+      ctx.font = `${Math.round(faceW * 0.14)}px sans-serif`;
+      ctx.fillText('💕', W * (0.2 + i * 0.2), topHead.y - fy * 0.4);
+    }
+  } else if (eff === 'star_eyes') {
+    const sz = Math.round(faceW * 0.26 * pulse);
+    ctx.font = `${sz}px sans-serif`;
+    ctx.fillText('🤩', lEye.x, lEye.y);
+    ctx.fillText('⭐', rEye.x, rEye.y);
+  } else if (eff === 'dog') {
+    drawRotated(lSide.x, topHead.y + faceW * 0.08, () => {
+      ctx.fillStyle = '#78350f'; ctx.beginPath(); ctx.ellipse(-faceW * 0.05, faceW * 0.12, faceW * 0.14, faceW * 0.28, 0.35, 0, Math.PI * 2); ctx.fill();
+    });
+    drawRotated(rSide.x, topHead.y + faceW * 0.08, () => {
+      ctx.fillStyle = '#78350f'; ctx.beginPath(); ctx.ellipse(faceW * 0.05, faceW * 0.12, faceW * 0.14, faceW * 0.28, -0.35, 0, Math.PI * 2); ctx.fill();
+    });
+    ctx.font = `${Math.round(faceW * 0.22)}px sans-serif`;
+    ctx.fillText('🐶', nose.x, nose.y - faceW * 0.02);
+    ctx.font = `${Math.round(faceW * 0.18 * pulse)}px sans-serif`;
+    ctx.fillText('👅', nose.x, nose.y + faceW * 0.26);
+  } else if (eff === 'cat') {
+    drawRotated(topHead.x, topHead.y, () => {
+      ctx.font = `${Math.round(faceW * 0.30)}px sans-serif`;
+      ctx.fillText('🐱', 0, -faceW * 0.26);
+    });
+    ctx.fillStyle = '#f472b6';
+    ctx.beginPath(); ctx.arc(nose.x, nose.y, faceW * 0.06, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2.5;
+    [-1, 1].forEach(dir => {
+      for (let k = -1; k <= 1; k++) {
+        ctx.beginPath();
+        ctx.moveTo(nose.x + dir * faceW * 0.12, nose.y + k * faceW * 0.04);
+        ctx.lineTo(nose.x + dir * faceW * 0.38, nose.y + k * faceW * 0.10);
+        ctx.stroke();
+      }
+    });
+  } else if (eff === 'bunny') {
+    drawRotated(topHead.x, topHead.y - faceW * 0.32, () => {
+      ctx.font = `${Math.round(faceW * 0.48)}px sans-serif`;
+      ctx.fillText('🐰', 0, 0);
+    });
+    ctx.fillStyle = 'rgba(244,114,182,0.55)';
+    ctx.beginPath(); ctx.arc(lCheek.x, lCheek.y, faceW * 0.09, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(rCheek.x, rCheek.y, faceW * 0.09, 0, Math.PI * 2); ctx.fill();
+  } else if (eff === 'shades') {
+    const midX = (lEye.x + rEye.x) / 2, midY = (lEye.y + rEye.y) / 2;
+    drawRotated(midX, midY, () => {
+      ctx.font = `${Math.round(faceW * 0.65)}px sans-serif`;
+      ctx.fillText('🕶️', 0, 0);
+    });
+  } else if (eff === 'devil') {
+    drawRotated(topHead.x, topHead.y - faceW * 0.22, () => {
+      ctx.font = `${Math.round(faceW * 0.46)}px sans-serif`;
+      ctx.fillText('😈', 0, 0);
+    });
+  } else if (eff === 'halo') {
+    drawRotated(topHead.x, topHead.y - faceW * 0.32, () => {
+      ctx.strokeStyle = '#fde047'; ctx.lineWidth = Math.max(4, faceW * 0.045);
+      ctx.shadowColor = '#facc15'; ctx.shadowBlur = 14;
+      ctx.beginPath(); ctx.ellipse(0, 0, faceW * 0.32, faceW * 0.09, 0, 0, Math.PI * 2); ctx.stroke();
+    });
+  } else if (eff === 'clown') {
+    ctx.fillStyle = '#ef4444';
+    ctx.beginPath(); ctx.arc(nose.x, nose.y, faceW * 0.11 * pulse, 0, Math.PI * 2); ctx.fill();
+    ctx.font = `${Math.round(faceW * 0.24)}px sans-serif`;
+    ctx.fillText('🤡', topHead.x, topHead.y - faceW * 0.24);
+  } else if (eff === 'blush_hearts') {
+    ctx.fillStyle = 'rgba(244,114,182,0.45)';
+    ctx.beginPath(); ctx.arc(lCheek.x, lCheek.y, faceW * 0.11, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(rCheek.x, rCheek.y, faceW * 0.11, 0, Math.PI * 2); ctx.fill();
+    ctx.font = `${Math.round(faceW * 0.20 * pulse)}px sans-serif`;
+    ctx.fillText('💖', lCheek.x, lCheek.y - faceW * 0.08);
+    ctx.fillText('💖', rCheek.x, rCheek.y - faceW * 0.08);
+  } else if (eff === 'party_hat') {
+    drawRotated(topHead.x, topHead.y - faceW * 0.34, () => {
+      ctx.font = `${Math.round(faceW * 0.48)}px sans-serif`;
+      ctx.fillText('🥳', 0, 0);
+    });
+  } else if (eff === 'fire') {
+    for (let i = 0; i < 7; i++) {
+      const fx = W * (0.1 + i * 0.13);
+      const fy = H * 0.85 - ((tNow * 0.12 + i * 60) % (H * 0.35));
+      ctx.font = `${Math.round(28 + (i % 3) * 8)}px sans-serif`;
+      ctx.fillText('🔥', fx, fy);
+    }
+  } else if (eff === 'sparkles') {
+    const ic = ['✨', '🌟', '💫', '✨', '⭐', '💎'];
+    for (let i = 0; i < 10; i++) {
+      const sx = W * ((0.12 + (i * 0.19) % 0.8));
+      const sy = H * (0.18 + ((i * 0.13 + Math.sin(tNow * 0.002 + i) * 0.05) % 0.65));
+      ctx.font = `${Math.round(20 + Math.sin(tNow * 0.006 + i) * 8)}px sans-serif`;
+      ctx.fillText(ic[i % ic.length], sx, sy);
+    }
+  }
+  ctx.restore();
+}
+
+window._stopArLoop = function (kind) {
+  if (_arRaf[kind]) { cancelAnimationFrame(_arRaf[kind]); _arRaf[kind] = null; }
+  if (_arCompRaf[kind]) { cancelAnimationFrame(_arCompRaf[kind]); _arCompRaf[kind] = null; }
+  const ov = document.getElementById(kind === 'reel' ? 'overlay-video-studio' : 'overlay-story-studio');
+  const cvs = ov?.querySelector('.ed-ar-canvas');
+  if (cvs) { const ctx = cvs.getContext('2d'); ctx && ctx.clearRect(0, 0, cvs.width, cvs.height); }
+};
+
+window._startArLoop = function (kind) {
+  if (_arRaf[kind]) { cancelAnimationFrame(_arRaf[kind]); _arRaf[kind] = null; }
+  const ed = getEd(kind);
+  const ov = document.getElementById(kind === 'reel' ? 'overlay-video-studio' : 'overlay-story-studio');
+  const cvs = ov?.querySelector('.ed-ar-canvas');
+  const stage = ov?.querySelector('.ed-stage');
+  if (!cvs || !stage) return;
+  if (!ed.arEffect || ed.arEffect === 'none') {
+    const ctx = cvs.getContext('2d'); ctx && ctx.clearRect(0, 0, cvs.width, cvs.height);
+    return;
+  }
+
+  ensureFaceLandmarker();
+  let lastLm = null, lastDetect = 0;
+
+  const tick = tNow => {
+    if (!ov.classList.contains('active') || !ed.arEffect || ed.arEffect === 'none') {
+      window._stopArLoop(kind); return;
+    }
+    const w = stage.clientWidth || 380, h = stage.clientHeight || 680;
+    if (cvs.width !== w || cvs.height !== h) { cvs.width = w; cvs.height = h; }
+    const ctx = cvs.getContext('2d');
+    ctx.clearRect(0, 0, w, h);
+
+    const camV = ov.querySelector('.ed-cam-video');
+    const medV = ov.querySelector('.ed-media-video');
+    const medI = ov.querySelector('.ed-media-img');
+    const srcEl = (camV && camV.style.display !== 'none' && camV.videoWidth) ? camV
+      : (medV && medV.style.display !== 'none' && medV.videoWidth) ? medV
+      : (medI && medI.style.display !== 'none' && medI.naturalWidth) ? medI : null;
+    const isMirror = !!(camV && srcEl === camV && ed.camFacing === 'user');
+
+    if (_faceLmInst && srcEl && tNow - lastDetect > 90) {
+      lastDetect = tNow;
+      try {
+        const res = _faceLmInst.detect(srcEl);
+        lastLm = (res && res.faceLandmarks && res.faceLandmarks[0]) ? res.faceLandmarks[0] : null;
+      } catch {}
+    }
+
+    drawArOverlayOnCtx(ctx, w, h, ed.arEffect, lastLm, isMirror, tNow);
+    _arRaf[kind] = requestAnimationFrame(tick);
+  };
+  _arRaf[kind] = requestAnimationFrame(tick);
+};
+
+window.edStartCamera = async function (kind) {
+  const ed = getEd(kind);
+  ed.mediaUrl = ''; ed.mediaType = '';
+  const ov = document.getElementById(kind === 'reel' ? 'overlay-video-studio' : 'overlay-story-studio');
+  const camV = ov?.querySelector('.ed-cam-video');
+  const medV = ov?.querySelector('.ed-media-video');
+  const medI = ov?.querySelector('.ed-media-img');
+  if (medV) { medV.pause(); medV.style.display = 'none'; }
+  if (medI) medI.style.display = 'none';
+  if (camV && camV.srcObject) { camV.srcObject.getTracks().forEach(t => t.stop()); camV.srcObject = null; }
+  try {
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: ed.camFacing }, audio: ed.captureMode === 'video' }); }
+    catch { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: ed.camFacing }, audio: false }); }
+    if (camV) { camV.srcObject = stream; camV.style.display = 'block'; }
+    updateEditorMediaView(kind);
+    if (ed.arEffect && ed.arEffect !== 'none') window._startArLoop(kind);
+  } catch {
+    updateEditorMediaView(kind);
+    showToast('⚠️ Camera permission allow karein ya Gallery use karein');
+  }
+};
+
+window.edFlipCam = function (kind) {
+  const ed = getEd(kind);
+  if (ed.recording) { showToast('⚠️ Recording rok kar flip karein'); return; }
+  ed.camFacing = ed.camFacing === 'user' ? 'environment' : 'user';
+  window.edStartCamera(kind);
+};
+
+window.edSetCaptureMode = function (kind, mode) {
+  const ed = getEd(kind);
+  if (ed.recording) return;
+  ed.captureMode = mode;
+  const ov = document.getElementById('overlay-video-studio');
+  ov?.querySelector('.ed-mode-vid')?.classList.toggle('active', mode === 'video');
+  ov?.querySelector('.ed-mode-pho')?.classList.toggle('active', mode === 'photo');
+  const rb = ov?.querySelector('.ed-rec-btn');
+  if (rb) {
+    rb.textContent = mode === 'photo' ? '📸' : 'REC';
+    rb.style.background = mode === 'photo' ? '#ffffff' : '#ef4444';
+    rb.style.color = mode === 'photo' ? '#090214' : '#ffffff';
+  }
+};
+
+window.edShutter = async function (kind) {
+  const ed = getEd(kind);
+  const ov = document.getElementById('overlay-video-studio');
+  const camV = ov?.querySelector('.ed-cam-video');
+  if (!camV || !camV.srcObject || camV.style.display === 'none') { await window.edStartCamera(kind); return; }
+
+  if (ed.captureMode === 'photo') {
+    if (!camV.videoWidth) { showToast('⏳ Camera load ho raha hai...'); return; }
+    const c = document.createElement('canvas');
+    c.width = camV.videoWidth || 720; c.height = camV.videoHeight || 1280;
+    const ctx = c.getContext('2d');
+    ctx.save();
+    ctx.filter = ed.filter || 'none';
+    if (ed.camFacing === 'user') { ctx.translate(c.width, 0); ctx.scale(-1, 1); }
+    ctx.drawImage(camV, 0, 0, c.width, c.height);
+    ctx.restore();
+    const arCvs = ov.querySelector('.ed-ar-canvas');
+    if (arCvs && ed.arEffect && ed.arEffect !== 'none') {
+      ctx.drawImage(arCvs, 0, 0, c.width, c.height);
+    }
+    const url = c.toDataURL('image/jpeg', 0.92);
+    stopEditorCamera(kind); camV.style.display = 'none';
+    ed.mediaUrl = url; ed.mediaType = 'image';
+    ed.filter = 'none'; ed.arEffect = 'none';
+    const medI = ov.querySelector('.ed-media-img');
+    if (medI) { medI.src = url; medI.style.display = 'block'; }
+    updateEditorMediaView(kind);
+    showToast('📸 Photo Ready! Ab Next ➤ ya Edit karein');
+    return;
+  }
+
+  const rb = ov.querySelector('.ed-rec-btn');
+  if (!ed.recording) {
+    ed.recording = true; ed.recSec = 0;
+    if (rb) { rb.classList.add('recording'); rb.textContent = 'STOP'; }
+    ed.chunks = [];
+    try {
+      let recStream = camV.srcObject;
+      if ((ed.arEffect && ed.arEffect !== 'none') || (ed.filter && ed.filter !== 'none')) {
+        const compCvs = document.createElement('canvas');
+        compCvs.width = camV.videoWidth || 540;
+        compCvs.height = camV.videoHeight || 960;
+        const cCtx = compCvs.getContext('2d');
+        const arCvs = ov.querySelector('.ed-ar-canvas');
+        const drawComp = () => {
+          if (!ed.recording) return;
+          cCtx.save();
+          cCtx.filter = ed.filter || 'none';
+          if (ed.camFacing === 'user') { cCtx.translate(compCvs.width, 0); cCtx.scale(-1, 1); }
+          cCtx.drawImage(camV, 0, 0, compCvs.width, compCvs.height);
+          cCtx.restore();
+          if (arCvs && ed.arEffect && ed.arEffect !== 'none') cCtx.drawImage(arCvs, 0, 0, compCvs.width, compCvs.height);
+          _arCompRaf[kind] = requestAnimationFrame(drawComp);
+        };
+        drawComp();
+        const vStream = compCvs.captureStream(25);
+        const aTracks = camV.srcObject.getAudioTracks();
+        recStream = new MediaStream([...vStream.getVideoTracks(), ...aTracks]);
+        ed._bakedRec = true;
+      } else {
+        ed._bakedRec = false;
+      }
+
+      const mr = new MediaRecorder(recStream);
+      mr.ondataavailable = ev => { if (ev.data.size > 0) ed.chunks.push(ev.data); };
+      mr.onstop = () => {
+        const url = URL.createObjectURL(new Blob(ed.chunks, { type: 'video/webm' }));
+        stopEditorCamera(kind); camV.style.display = 'none';
+        ed.mediaUrl = url; ed.mediaType = 'video';
+        if (ed._bakedRec) { ed.filter = 'none'; ed.arEffect = 'none'; }
+        const medV = ov.querySelector('.ed-media-video');
+        if (medV) {
+          medV.src = url; medV.style.display = 'block';
+          medV.onloadedmetadata = () => { ed.trimStart = 0; ed.trimEnd = Math.max(1, Math.floor(medV.duration || 10)); };
+          medV.ontimeupdate = () => { if (ed.trimEnd > ed.trimStart && medV.currentTime >= ed.trimEnd) medV.currentTime = ed.trimStart; };
+          medV.play().catch(() => {});
+        }
+        updateEditorMediaView(kind);
+        showToast('🎬 Video Recorded! Edit karein ya Next ➤ dabayein');
+      };
+      mr.start(); ed.mediaRecorder = mr;
+    } catch {}
+    ed.recTimer = setInterval(() => { ed.recSec++; showToast(`🔴 REC ${ed.recSec}s`); }, 1000);
+  } else {
+    ed.recording = false; clearInterval(ed.recTimer);
+    if (_arCompRaf[kind]) { cancelAnimationFrame(_arCompRaf[kind]); _arCompRaf[kind] = null; }
+    if (rb) { rb.classList.remove('recording'); rb.textContent = 'REC'; }
+    if (ed.mediaRecorder && ed.mediaRecorder.state !== 'inactive') ed.mediaRecorder.stop();
+  }
+};
+
+/* ---------- SHOOT & EDIT: NEXT -> CAPTION PAGE (@tikki.nova#❤) ---------- */
+window.edOpenCaptionPage = function () {
+  const ed = getEd('reel');
+  if (ed.recording) { showToast('⚠️ Pehle REC stop karein!'); return; }
+  if (!ed.mediaUrl && !ed.items.length && !ed.drawStrokes.length) {
+    showToast('⚠️ Pehle Video ya Photo shoot/select karein!');
+    return;
+  }
+  const ov = document.getElementById('overlay-video-studio');
+  const page = ov?.querySelector('.ed-caption-page');
+  if (!page) return;
+  const medV = ov.querySelector('.ed-media-video');
+  if (medV) medV.pause();
+
+  const inp = document.getElementById('ed-cap-user-inp');
+  const readyBox = document.getElementById('ed-cap-ready-box');
+  if (inp) inp.value = ed.rawUserCaption || '';
+  if (readyBox) readyBox.style.display = ed.captionConfirmed ? 'block' : 'none';
+  page.style.display = 'flex';
+  setTimeout(() => inp?.focus(), 80);
+};
+
+window.edCloseCaptionPage = function () {
+  const ov = document.getElementById('overlay-video-studio');
+  const page = ov?.querySelector('.ed-caption-page');
+  if (page) page.style.display = 'none';
+  const medV = ov?.querySelector('.ed-media-video');
+  if (medV && getEd('reel').mediaType === 'video') medV.play().catch(() => {});
+};
+
+window.edConfirmCaptionOk = function () {
+  const ed = getEd('reel');
+  const inp = document.getElementById('ed-cap-user-inp');
+  const userTxt = (inp ? inp.value : '').trim();
+  ed.rawUserCaption = userTxt;
+  const fullCap = userTxt ? `@tikki.nova#❤ ${userTxt}` : '@tikki.nova#❤';
+  ed.caption = fullCap;
+  ed.captionConfirmed = true;
+  const prev = document.getElementById('ed-cap-full-preview');
+  const readyBox = document.getElementById('ed-cap-ready-box');
+  if (prev) prev.textContent = fullCap;
+  if (readyBox) readyBox.style.display = 'block';
+  showToast('✓ Caption OK! Ab Post Now ➤ dabayein');
+};
+
+async function renderCompositePhotoBlob(kind) {
+  const ed = getEd(kind);
+  const ov = document.getElementById(kind === 'reel' ? 'overlay-video-studio' : 'overlay-story-studio');
+  const stage = ov?.querySelector('.ed-stage');
+  const W = 720, H = 1280;
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const ctx = c.getContext('2d');
+  const grad = ctx.createLinearGradient(0, 0, W, H);
+  grad.addColorStop(0, '#3b0764'); grad.addColorStop(0.5, '#831843'); grad.addColorStop(1, '#1e0536');
+  ctx.fillStyle = grad; ctx.fillRect(0, 0, W, H);
+
+  if (ed.mediaType === 'image' && ed.mediaUrl) {
+    await new Promise(res => {
+      const img = new Image(); img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        ctx.save(); ctx.filter = ed.filter || 'none';
+        const r = Math.max(W / img.width, H / img.height) * (ed.mediaScale || 1);
+        const dw = img.width * r, dh = img.height * r;
+        ctx.drawImage(img, (W - dw) / 2, (H - dh) / 2, dw, dh);
+        ctx.restore(); res();
+      };
+      img.onerror = () => res();
+      img.src = ed.mediaUrl;
+    });
+  }
+  const arCvs = ov?.querySelector('.ed-ar-canvas');
+  if (arCvs && ed.arEffect && ed.arEffect !== 'none') ctx.drawImage(arCvs, 0, 0, W, H);
+
+  const drawCvs = ov?.querySelector('.ed-draw-canvas');
+  if (drawCvs && ed.drawStrokes.length) ctx.drawImage(drawCvs, 0, 0, W, H);
+
+  const ratio = W / (stage?.clientWidth || 380);
+  ed.items.forEach(it => {
+    ctx.save();
+    ctx.translate((it.x / 100) * W, (it.y / 100) * H);
+    ctx.scale((it.scale || 1) * ratio, (it.scale || 1) * ratio);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    if (it.kind === 'emoji') { ctx.font = '50px sans-serif'; ctx.fillText(it.value, 0, 0); }
+    else { ctx.font = '900 21px sans-serif'; ctx.shadowColor = 'rgba(0,0,0,0.85)'; ctx.shadowBlur = 8; ctx.fillStyle = it.color || '#ffffff'; ctx.fillText(it.value, 0, 0); }
+    ctx.restore();
+  });
+  return await new Promise(res => c.toBlob(b => res(b), 'image/jpeg', 0.9));
+}
+
+window.edSaveDownload = async function (kind) {
+  const ed = getEd(kind);
+  if (ed.mediaType === 'video' && ed.mediaUrl) {
+    const a = document.createElement('a'); a.href = ed.mediaUrl; a.download = `tikki-nova-${Date.now()}.mp4`;
+    document.body.appendChild(a); a.click(); a.remove();
+    showToast('⬇️ Video Saved to Phone!'); return;
+  }
+  const blob = await renderCompositePhotoBlob(kind);
+  if (!blob) { showToast('⚠️ Save error'); return; }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `tikki-nova-${Date.now()}.jpg`;
+  document.body.appendChild(a); a.click(); a.remove();
+  showToast('⬇️ Photo Saved to Phone!');
+};
+
+window.edClose = function (kind) {
+  stopEditorCamera(kind);
+  document.getElementById(kind === 'reel' ? 'overlay-video-studio' : 'overlay-story-studio')?.classList.remove('active');
+};
+window.closeVideoStudio = () => window.edClose('reel');
+window.closeStoryStudio = () => window.edClose('story');
+
+window.openVideoStudio = function (triggerGallery) {
+  pauseAllFeedVideos();
+  _ed.reel = createEditorState('reel');
+  const ov = buildProEditorDom('reel');
+  if (ov) ov.classList.add('active');
+  redrawEditorCanvas('reel'); renderEditorItems('reel');
+  if (triggerGallery) window.edOpenGalleryPick('reel');
+  else window.edStartCamera('reel');
+};
+
+window.openStoryStudio = function () {
+  pauseAllFeedVideos();
+  _ed.story = createEditorState('story');
+  const ov = buildProEditorDom('story');
+  if (ov) ov.classList.add('active');
+  redrawEditorCanvas('story'); renderEditorItems('story'); updateEditorMediaView('story');
+};
+
+window.edPublish = async function (kind) {
+  const u = auth.currentUser;
+  if (!u) { showToast('⚠️ Pehle Login karein!'); return; }
+  const ed = getEd(kind);
+  if (ed.recording) { showToast('⚠️ Pehle REC stop karein!'); return; }
+  if (!ed.mediaUrl && !ed.items.length && !ed.drawStrokes.length && !ed.caption) {
+    showToast('⚠️ Pehle Photo, Video, Text, Sticker ya Draw add karein!'); return;
+  }
+  const ov = document.getElementById(kind === 'reel' ? 'overlay-video-studio' : 'overlay-story-studio');
+  const postBtn = kind === 'reel' ? document.getElementById('ed-cap-post-btn') : ov?.querySelector('.gold-btn');
+  const origTxt = postBtn ? postBtn.textContent : 'Post';
+  if (postBtn) { postBtn.disabled = true; postBtn.textContent = '⏳ Posting...'; }
+  showToast('⏳ Cloud par upload ho raha hai...');
+
+  try {
+    let cloudUrl = '', finalType = ed.mediaType === 'video' ? 'video' : 'photo', overlaysData = null;
+    if (ed.mediaType === 'video' && ed.mediaUrl) {
+      cloudUrl = await uploadMediaCld(await (await fetch(ed.mediaUrl)).blob());
+      const dCvs = ov?.querySelector('.ed-draw-canvas');
+      overlaysData = { items: ed.items, drawDataUrl: (dCvs && ed.drawStrokes.length) ? dCvs.toDataURL('image/png') : '', mediaScale: ed.mediaScale || 1 };
+    } else {
+      cloudUrl = await uploadMediaCld(await renderCompositePhotoBlob(kind));
+      finalType = 'photo';
+    }
+
+    const now = Date.now();
+    if (kind === 'reel') {
+      const cap = (ed.caption || '').trim() || '@tikki.nova#❤';
+      await addDoc(collection(db, 'posts'), {
+        id: now, uid: u.uid, authorName: state.profile.name, authorHandle: state.profile.handle, authorDp: state.profile.dpUrl || '',
+        type: finalType, caption: cap, mediaUrl: cloudUrl, filter: finalType === 'video' ? (ed.filter || 'none') : 'none',
+        music: ed.music || 'Original Sound - Tikki Nova', overlays: overlaysData, emoji: finalType === 'photo' ? '📸' : '🎬',
+        likes: 0, likedBy: [], comments: 0, shares: 0, saves: 0, views: 1, createdAt: now
+      });
+      window.edClose('reel'); switchTab('reels'); showToast('🎉 Post Published!');
+    } else {
+      await addDoc(collection(db, 'stories'), {
+        id: now, uid: u.uid, authorName: state.profile.name, authorHandle: state.profile.handle, authorDp: state.profile.dpUrl || '',
+        mediaUrl: cloudUrl, mediaType: finalType === 'video' ? 'video' : 'image', filter: finalType === 'video' ? (ed.filter || 'none') : 'none',
+        music: ed.music || 'Tikki Nova Beat 🎶', privacy: ed.privacy || 'Public', overlays: overlaysData, emoji: '', text: '',
+        createdAt: now, expiresAt: now + 24 * 60 * 60 * 1000
+      });
+      window.edClose('story'); showToast('🎉 Story Posted (24h)!');
+    }
+  } catch (err) {
+    alert('Upload Error: ' + (err.message || err));
+  } finally {
+    if (postBtn) { postBtn.disabled = false; postBtn.textContent = origTxt; }
+  }
+};
+
+function renderStoryWithOverlays(s, idx, total, nextFnName) {
+  document.getElementById('story-user-title').textContent = `${s.authorHandle || s.authorName || 'Creator'} (${idx + 1}/${total})`;
+  document.getElementById('story-music-viewer').textContent = '🎵 ' + (s.music || 'Tikki Nova Beat');
+  const vImg = document.getElementById('story-view-img'), vVid = document.getElementById('story-view-video');
+  const vEmoji = document.getElementById('story-view-emoji'), vCap = document.getElementById('story-view-caption');
+  const liveBg = document.querySelector('#overlay-story .live-bg');
+  if (s.mediaType === 'video' && s.mediaUrl) {
+    vImg.style.display = 'none'; vVid.src = s.mediaUrl; vVid.style.filter = s.filter || 'none'; vVid.style.display = 'block';
+    vVid.muted = false; vVid.play().catch(() => { vVid.muted = true; vVid.play().catch(() => {}); });
+  } else if (s.mediaUrl) {
+    vVid.style.display = 'none'; vVid.pause(); vImg.src = s.mediaUrl; vImg.style.filter = s.filter || 'none'; vImg.style.display = 'block';
+  } else {
+    vImg.style.display = 'none'; vVid.style.display = 'none'; vVid.pause();
+  }
+  vEmoji.style.display = 'none'; vCap.style.display = 'none';
+  let layer = document.getElementById('story-view-custom-layer');
+  if (!layer && liveBg) {
+    layer = document.createElement('div'); layer.id = 'story-view-custom-layer';
+    layer.style.cssText = 'position:absolute;inset:0;z-index:4;pointer-events:none;'; liveBg.appendChild(layer);
+  }
+  if (layer) {
+    const bars = Array.from({ length: total }, (_, i) => `<div style="flex:1;height:3px;border-radius:3px;background:${i <= idx ? 'linear-gradient(90deg,#facc15,#a855f7)' : 'rgba(255,255,255,0.28)'};"></div>`).join('');
+    const legacy = `${s.emoji ? `<div style="position:absolute;left:${(s.emojiPos || { x: 50 }).x}%;top:${(s.emojiPos || { y: 38 }).y}%;transform:translate(-50%,-50%);font-size:48px;">${esc(s.emoji)}</div>` : ''}${s.text ? `<div style="position:absolute;left:${(s.textPos || { x: 50 }).x}%;top:${(s.textPos || { y: 62 }).y}%;transform:translate(-50%,-50%);background:rgba(9,2,20,0.68);padding:8px 14px;border-radius:16px;font-size:15px;font-weight:800;text-align:center;max-width:85%;border:1px solid rgba(250,204,21,0.55);color:#fff;">${esc(s.text)}</div>` : ''}`;
+    layer.style.display = 'block';
+    layer.innerHTML = `<div style="position:absolute;top:10px;left:12px;right:12px;display:flex;gap:4px;">${bars}</div>${renderOverlaysHtml(s.overlays)}${legacy}<div style="position:absolute;top:52%;left:8px;right:8px;display:flex;justify-content:space-between;pointer-events:auto;"><button class="icon-btn" style="background:rgba(0,0,0,0.55);" onclick="${nextFnName}(${idx - 1})">‹</button><button class="icon-btn" style="background:rgba(0,0,0,0.55);" onclick="${nextFnName}(${idx + 1})">›</button></div>${nextFnName === 'showMyStoryAt' ? `<button class="follow-btn" style="position:absolute;top:58px;right:12px;pointer-events:auto;background:linear-gradient(90deg,#9333ea,#c026d3);" onclick="closeStoryScreen();openStoryStudio()">+ Add Story</button>` : ''}`;
+  }
+}
+
+const _prevMyStory = window.showMyStoryAt;
+window.showMyStoryAt = function (idx) {
+  const list = state.myStories || [];
+  if (!list.length) { if (_prevMyStory) _prevMyStory(idx); return; }
+  if (idx < 0) idx = 0; if (idx >= list.length) { closeStoryScreen(); return; }
+  renderStoryWithOverlays(list[idx], idx, list.length, 'showMyStoryAt');
+};
+window.showOtherStoryAt = function (idx) {
+  const list = window._viewingOtherStories || [];
+  if (idx < 0) idx = 0; if (idx >= list.length) { closeStoryScreen(); return; }
   renderStoryWithOverlays(list[idx], idx, list.length, 'showOtherStoryAt');
+};
 };
 
 /* ================= 10. SETTINGS & REALTIME LISTENERS ================= */
