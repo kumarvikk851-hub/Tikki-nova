@@ -2914,3 +2914,703 @@ window.edPublish = async function (kind) {
 if (window._allCloudPosts && window._allCloudPosts.length && typeof window.renderCloudHomeAndReels === 'function') {
   window.renderCloudHomeAndReels();
 }
+/* ================= FIX PATCH: COMMENTS, EFFECTS OK, SMOOTH DRAG & PINCH ZOOM (NO ZOOM BTN) ================= */
+const _commFallbackMap = {};
+
+function renderCommentsListHtml(rows, postDocId, isFallback) {
+  const box = document.getElementById('pro-comm-list');
+  if (!box) return;
+  const myUid = auth.currentUser ? auth.currentUser.uid : '';
+  if (!rows.length) {
+    box.innerHTML = '<div style="text-align:center;padding:20px;color:#c4b5fd;font-size:12px;">Abhi koi comment nahi hai! Pehla comment karein 👇</div>';
+    return;
+  }
+  box.innerHTML = rows.map(c => {
+    const cid = c.cid || c.id || '';
+    const liked = Array.isArray(c.likedBy) && myUid && c.likedBy.includes(myUid);
+    const reps = Array.isArray(c.replies) ? c.replies : [];
+    const repHtml = reps.length
+      ? `<div id="reps-${esc(cid)}" style="display:none;margin-left:20px;margin-top:6px;padding-left:8px;border-left:2px solid rgba(168,85,247,0.4);">${reps.map(r => `<div style="font-size:11.5px;margin-bottom:4px;"><b style="cursor:pointer;color:#fde047;" onclick="closeProComments();openUserPublicProfile('${esc(r.uid || '')}')">${esc(r.handle)}</b>: ${esc(r.text)}</div>`).join('')}</div>`
+      : '';
+    return `
+      <div style="padding:8px 0;border-bottom:1px solid rgba(168,85,247,0.16);">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+          <div style="display:flex;gap:8px;align-items:flex-start;">
+            <div class="mini-avatar" style="width:28px;height:28px;cursor:pointer;${c.dp ? `background-image:url('${c.dp}');` : ''}" onclick="closeProComments();openUserPublicProfile('${esc(c.uid || '')}')">${c.dp ? '' : '👤'}</div>
+            <div>
+              <div style="font-size:12px;"><b style="cursor:pointer;color:#fde047;" onclick="closeProComments();openUserPublicProfile('${esc(c.uid || '')}')">${esc(c.handle || '@User')}</b></div>
+              <div style="font-size:12.5px;color:#f3e8ff;">${esc(c.text || '')}</div>
+              <div style="display:flex;gap:12px;font-size:10.5px;color:#c4b5fd;margin-top:3px;">
+                <span style="cursor:pointer;color:var(--gold);font-weight:700;" onclick="setProReply('${esc(postDocId)}','${esc(cid)}','${esc(c.handle || '@User')}')">↩️ Reply</span>
+                ${reps.length ? `<span style="cursor:pointer;" onclick="const el=document.getElementById('reps-${esc(cid)}');if(el) el.style.display=el.style.display==='none'?'block':'none';">View Replies (${reps.length})</span>` : ''}
+              </div>
+            </div>
+          </div>
+          <button class="follow-btn" style="padding:2px 8px;font-size:10.5px;background:rgba(255,255,255,0.08);" onclick="toggleProCommLike('${esc(postDocId)}','${esc(cid)}',${liked},${!!isFallback})">${liked ? '❤️' : '🤍'} ${c.likesCount || 0}</button>
+        </div>
+        ${repHtml}
+      </div>`;
+  }).join('');
+}
+
+window.openCloudPostComments = function (docId) {
+  const p = (window._allCloudPosts || []).find(x => x.docId === docId || String(x.id) === String(docId));
+  if (!p || !p.docId) { showToast('⚠️ Post ID nahi mili'); return; }
+  _proReplyTarget = null;
+  if (_proCommUnsub) { try { _proCommUnsub(); } catch {} _proCommUnsub = null; }
+  document.getElementById('modal-backdrop').style.zIndex = '95';
+  document.getElementById('modal-content').innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+      <span style="font-size:15px;font-weight:800;">💬 Comments</span>
+      <button class="icon-btn" onclick="closeProComments()">✕</button>
+    </div>
+    <div id="pro-comm-list" style="max-height:250px;overflow-y:auto;margin-bottom:8px;">Loading...</div>
+    <div id="pro-reply-bar" style="display:none;background:#230c4a;padding:5px 10px;border-radius:10px;font-size:11px;color:#fde047;margin-bottom:6px;justify-content:space-between;"></div>
+    <div class="live-input-row">
+      <input class="live-input" id="pro-comm-inp" placeholder="Write a comment..." onkeydown="if(event.key==='Enter') submitProComment('${esc(p.docId)}','${esc(p.uid || '')}')" />
+      <button class="send-gift-btn" onclick="submitProComment('${esc(p.docId)}','${esc(p.uid || '')}')">Send</button>
+    </div>`;
+  document.getElementById('modal-backdrop').classList.add('active');
+
+  const attachPostDocFallback = () => {
+    _commFallbackMap[p.docId] = true;
+    if (_proCommUnsub) { try { _proCommUnsub(); } catch {} }
+    _proCommUnsub = onSnapshot(doc(db, 'posts', p.docId), snap => {
+      const d = snap.exists() ? snap.data() : {};
+      const list = Array.isArray(d.commentList) ? d.commentList : [];
+      list.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+      renderCommentsListHtml(list, p.docId, true);
+    }, () => renderCommentsListHtml([], p.docId, true));
+  };
+
+  if (_commFallbackMap[p.docId]) { attachPostDocFallback(); return; }
+
+  let resolved = false;
+  setTimeout(() => { if (!resolved && document.getElementById('pro-comm-list')?.textContent === 'Loading...') attachPostDocFallback(); }, 3500);
+
+  _proCommUnsub = onSnapshot(collection(db, 'posts', p.docId, 'comments'), snap => {
+    resolved = true;
+    const rows = [];
+    snap.forEach(d => rows.push({ cid: d.id, ...d.data() }));
+    const postInline = Array.isArray(p.commentList) ? p.commentList : [];
+    const merged = rows.length ? rows : postInline;
+    merged.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+    renderCommentsListHtml(merged, p.docId, !rows.length && !!postInline.length);
+  }, () => { resolved = true; attachPostDocFallback(); });
+};
+
+window.toggleProCommLike = async function (postDocId, cid, liked, isFallback) {
+  const myUid = auth.currentUser ? auth.currentUser.uid : '';
+  if (!myUid || !cid) return;
+  if (!isFallback && !_commFallbackMap[postDocId]) {
+    try {
+      await updateDoc(doc(db, 'posts', postDocId, 'comments', cid), {
+        likedBy: liked ? arrayRemove(myUid) : arrayUnion(myUid),
+        likesCount: increment(liked ? -1 : 1)
+      });
+      return;
+    } catch {}
+  }
+  const snap = await getDoc(doc(db, 'posts', postDocId)).catch(() => null);
+  if (!snap || !snap.exists()) return;
+  const list = Array.isArray(snap.data().commentList) ? [...snap.data().commentList] : [];
+  const item = list.find(x => (x.cid || x.id) === cid);
+  if (!item) return;
+  const lb = Array.isArray(item.likedBy) ? [...item.likedBy] : [];
+  if (liked) { item.likedBy = lb.filter(x => x !== myUid); item.likesCount = Math.max(0, (item.likesCount || 0) - 1); }
+  else { if (!lb.includes(myUid)) lb.push(myUid); item.likedBy = lb; item.likesCount = (item.likesCount || 0) + 1; }
+  await updateDoc(doc(db, 'posts', postDocId), { commentList: list }).catch(() => {});
+};
+
+window.submitProComment = async function (postDocId, ownerUid) {
+  const inp = document.getElementById('pro-comm-inp'), txt = inp ? inp.value.trim() : '';
+  const myUid = auth.currentUser ? auth.currentUser.uid : '';
+  if (!txt || !myUid) return;
+  inp.value = '';
+  const dpSmall = (state.profile.dpUrl && state.profile.dpUrl.length < 30000) ? state.profile.dpUrl : '';
+
+  const saveToPostArray = async () => {
+    const snap = await getDoc(doc(db, 'posts', postDocId)).catch(() => null);
+    const list = (snap && snap.exists() && Array.isArray(snap.data().commentList)) ? [...snap.data().commentList] : [];
+    if (_proReplyTarget && _proReplyTarget.postDocId === postDocId) {
+      const target = list.find(x => (x.cid || x.id) === _proReplyTarget.cid);
+      if (target) {
+        if (!Array.isArray(target.replies)) target.replies = [];
+        target.replies.push({ uid: myUid, handle: state.profile.handle, text: txt, createdAt: Date.now() });
+      }
+      _proReplyTarget = null;
+      const bar = document.getElementById('pro-reply-bar'); if (bar) bar.style.display = 'none';
+    } else {
+      list.push({ cid: 'c_' + Date.now(), uid: myUid, handle: state.profile.handle, dp: dpSmall, text: txt, likesCount: 0, likedBy: [], replies: [], createdAt: Date.now() });
+    }
+    await updateDoc(doc(db, 'posts', postDocId), { commentList: list, comments: increment(1) }).catch(() => {});
+  };
+
+  if (_commFallbackMap[postDocId]) {
+    await saveToPostArray();
+  } else {
+    try {
+      if (_proReplyTarget && _proReplyTarget.postDocId === postDocId) {
+        const t = _proReplyTarget; _proReplyTarget = null;
+        const bar = document.getElementById('pro-reply-bar'); if (bar) bar.style.display = 'none';
+        await updateDoc(doc(db, 'posts', postDocId, 'comments', t.cid), {
+          replies: arrayUnion({ uid: myUid, handle: state.profile.handle, text: txt, createdAt: Date.now() })
+        });
+      } else {
+        await addDoc(collection(db, 'posts', postDocId, 'comments'), {
+          uid: myUid, handle: state.profile.handle, dp: dpSmall, text: txt, likesCount: 0, likedBy: [], replies: [], createdAt: Date.now()
+        });
+      }
+      await updateDoc(doc(db, 'posts', postDocId), { comments: increment(1) }).catch(() => {});
+    } catch {
+      _commFallbackMap[postDocId] = true;
+      await saveToPostArray();
+    }
+  }
+
+  if (ownerUid && ownerUid !== myUid) {
+    await addDoc(collection(db, 'notifications'), {
+      toUid: ownerUid, fromUid: myUid, postDocId, type: 'comment',
+      text: `💬 <b>${esc(state.profile.handle)}</b> ne comment kiya: "${esc(txt)}"`,
+      unread: true, createdAt: Date.now()
+    }).catch(() => {});
+  }
+};
+
+// Fix 2: Filters & Effects Drawer Stays Open Until OK or X
+window.edOpenEffects = function (kind) {
+  const flts = [['✨ Normal', 'none'], ['💜 Neon', 'saturate(1.85) hue-rotate(25deg)'], ['🌟 Gold', 'sepia(0.5) saturate(1.6)'], ['🎬 B&W', 'grayscale(1) contrast(1.25)'], ['🔥 Warm', 'contrast(1.25) saturate(1.6) brightness(1.05)'], ['❄️ Cool', 'hue-rotate(180deg) saturate(1.3)']];
+  openSubDrawer(kind, `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+      <span style="font-size:13.5px;font-weight:800;">✨ Filters &amp; Effects</span>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <button class="gold-btn" style="width:auto;padding:4px 12px;font-size:11.5px;" onclick="window.edCloseDrawer('${kind}')">✓ OK</button>
+        <button class="icon-btn" style="width:28px;height:28px;" onclick="window.edCloseDrawer('${kind}')">✕</button>
+      </div>
+    </div>
+    <div style="display:flex;flex-wrap:wrap;gap:6px;" id="ed-flt-chips-${kind}">
+      ${flts.map(([n, f]) => `<button class="t-chip ${getEd(kind).filter === f ? 'active' : ''}" data-flt="${f}" onclick="window.edSetFilter('${kind}','${f}',this)">${n}</button>`).join('')}
+    </div>`);
+};
+window.edSetFilter = function (kind, f, el) {
+  getEd(kind).filter = f;
+  updateEditorMediaView(kind);
+  const box = document.getElementById(`ed-flt-chips-${kind}`);
+  if (box) box.querySelectorAll('.t-chip').forEach(c => c.classList.toggle('active', c === el || c.dataset.flt === f));
+};
+
+// Fix 3: Smooth Drag Without Destroying Touched DOM + 2-Finger Pinch Zoom + No "- Zoom +" Button
+function syncEditorSelectionDom(kind) {
+  const ov = document.getElementById(kind === 'reel' ? 'overlay-video-studio' : 'overlay-story-studio');
+  const layer = ov?.querySelector('.ed-items-layer');
+  if (!layer) return;
+  const ed = getEd(kind);
+  layer.querySelectorAll('.ed-drag-item').forEach(el => {
+    const id = Number(el.dataset.id);
+    const sel = id === ed.selectedId;
+    el.style.border = sel ? '1.5px dashed #ffffff' : 'none';
+    el.style.background = sel ? 'rgba(0,0,0,0.22)' : 'transparent';
+    el.style.borderRadius = sel ? '10px' : '0';
+    let del = el.querySelector('.ed-item-del');
+    if (sel && !del) {
+      del = document.createElement('span');
+      del.className = 'ed-item-del';
+      del.dataset.id = String(id);
+      del.style.cssText = 'position:absolute;top:-11px;right:-11px;width:22px;height:22px;border-radius:50%;background:#111827;border:1.5px solid #fff;color:#fff;font-size:12px;font-weight:900;display:flex;align-items:center;justify-content:center;cursor:pointer;z-index:5;';
+      del.textContent = '✕';
+      del.addEventListener('click', ev => {
+        ev.stopPropagation();
+        ed.items = ed.items.filter(x => x.id !== id);
+        if (ed.selectedId === id) ed.selectedId = null;
+        renderEditorItems(kind);
+      });
+      el.appendChild(del);
+    } else if (!sel && del) {
+      del.remove();
+    }
+  });
+}
+
+function bindEditorTouchV3(kind) {
+  const ov = document.getElementById(kind === 'reel' ? 'overlay-video-studio' : 'overlay-story-studio');
+  const stage = ov?.querySelector('.ed-stage');
+  if (!stage || stage.dataset.boundV3) return;
+  stage.dataset.boundV3 = '1';
+
+  let dragItem = null, dragEl = null, pinchMode = null, pinchStartDist = 0, pinchStartScale = 1, activeStroke = null;
+  const touchDist = (t1, t2) => Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+
+  stage.addEventListener('touchstart', e => {
+    const ed = getEd(kind);
+    const rect = stage.getBoundingClientRect();
+    if (ed.drawMode && e.touches.length === 1) {
+      const t = e.touches[0];
+      activeStroke = { color: ed.drawColor, size: 5, pts: [{ x: (t.clientX - rect.left) / rect.width, y: (t.clientY - rect.top) / rect.height }] };
+      ed.drawStrokes.push(activeStroke); redrawEditorCanvas(kind); return;
+    }
+    if (e.touches.length === 2) {
+      dragItem = null; dragEl = null;
+      pinchStartDist = touchDist(e.touches[0], e.touches[1]);
+      const hitItem = e.target.closest('.ed-drag-item');
+      if (hitItem && !ed.selectedId) {
+        ed.selectedId = Number(hitItem.dataset.id);
+        syncEditorSelectionDom(kind);
+      }
+      const it = ed.selectedId ? ed.items.find(x => x.id === ed.selectedId) : null;
+      if (it) { pinchMode = 'item'; pinchStartScale = it.scale || 1; }
+      else { pinchMode = 'media'; pinchStartScale = ed.mediaScale || 1; }
+      return;
+    }
+    const delBtn = e.target.closest('.ed-item-del');
+    if (delBtn) {
+      const id = Number(delBtn.dataset.id);
+      ed.items = ed.items.filter(x => x.id !== id);
+      if (ed.selectedId === id) ed.selectedId = null;
+      renderEditorItems(kind);
+      return;
+    }
+    const itemEl = e.target.closest('.ed-drag-item');
+    if (itemEl) {
+      const id = Number(itemEl.dataset.id);
+      ed.selectedId = id;
+      dragItem = ed.items.find(x => x.id === id) || null;
+      dragEl = itemEl;
+      syncEditorSelectionDom(kind);
+    } else if (!e.target.closest('button') && !e.target.closest('.ed-sub-drawer') && !e.target.closest('.ed-shutter-bar')) {
+      if (ed.selectedId) { ed.selectedId = null; syncEditorSelectionDom(kind); }
+    }
+  }, { passive: true });
+
+  stage.addEventListener('touchmove', e => {
+    const ed = getEd(kind);
+    const rect = stage.getBoundingClientRect();
+    if (ed.drawMode && activeStroke && e.touches.length === 1) {
+      e.preventDefault();
+      const t = e.touches[0];
+      activeStroke.pts.push({ x: (t.clientX - rect.left) / rect.width, y: (t.clientY - rect.top) / rect.height });
+      redrawEditorCanvas(kind); return;
+    }
+    if (pinchMode && e.touches.length === 2 && pinchStartDist > 8) {
+      e.preventDefault();
+      const nextScale = Math.max(0.35, Math.min(4.0, pinchStartScale * (touchDist(e.touches[0], e.touches[1]) / pinchStartDist)));
+      if (pinchMode === 'item' && ed.selectedId) {
+        const it = ed.items.find(x => x.id === ed.selectedId);
+        if (it) {
+          it.scale = Number(nextScale.toFixed(2));
+          const el = stage.querySelector(`.ed-drag-item[data-id="${it.id}"]`);
+          if (el) el.style.transform = `translate(-50%,-50%) scale(${it.scale})`;
+        }
+      } else if (pinchMode === 'media') {
+        ed.mediaScale = Math.max(1, Math.min(3, Number(nextScale.toFixed(2))));
+        updateEditorMediaView(kind);
+      }
+      return;
+    }
+    if (dragItem && dragEl && e.touches.length === 1) {
+      e.preventDefault();
+      const t = e.touches[0];
+      dragItem.x = Math.max(3, Math.min(97, ((t.clientX - rect.left) / rect.width) * 100));
+      dragItem.y = Math.max(5, Math.min(95, ((t.clientY - rect.top) / rect.height) * 100));
+      dragEl.style.left = dragItem.x + '%';
+      dragEl.style.top = dragItem.y + '%';
+    }
+  }, { passive: false });
+
+  const stop = () => { activeStroke = null; pinchMode = null; dragItem = null; dragEl = null; };
+  stage.addEventListener('touchend', stop);
+  stage.addEventListener('touchcancel', stop);
+}
+
+window.openVideoStudio = function (triggerGallery) {
+  pauseAllFeedVideos();
+  _ed.reel = createEditorState('reel');
+  const ov = buildProEditorDomV2('reel');
+  if (ov) {
+    ov.querySelector('.ed-zoom-controls')?.remove();
+    ov.querySelector('.ed-stage').dataset.boundV2 = '1';
+    bindEditorTouchV3('reel');
+    ov.classList.add('active');
+  }
+  redrawEditorCanvas('reel'); renderEditorItems('reel');
+  if (triggerGallery) window.edOpenGalleryPick('reel');
+  else window.edStartCamera('reel');
+};
+
+window.openStoryStudio = function () {
+  pauseAllFeedVideos();
+  _ed.story = createEditorState('story');
+  const ov = buildProEditorDomV2('story');
+  if (ov) {
+    ov.querySelector('.ed-zoom-controls')?.remove();
+    ov.querySelector('.ed-stage').dataset.boundV2 = '1';
+    bindEditorTouchV3('story');
+    ov.classList.add('active');
+  }
+  redrawEditorCanvas('story'); renderEditorItems('story'); updateEditorMediaView('story');
+};
+/* ================= FIX 4: STORY VIEWER (OWN VS OTHER), STORY DELETE, MUTUAL SHARE, LIKE/COMMENT & RICH NOTIFICATIONS ================= */
+const _richNotifMeta = {};
+
+function findCloudStoryByDocId(docId) {
+  return (window._allCloudStories || []).find(x => x.docId === docId) ||
+    (state.myStories || []).find(x => x.docId === docId) || null;
+}
+
+function renderStoryWithOverlaysV3(s, idx, total, nextFnName) {
+  const myUid = auth.currentUser ? auth.currentUser.uid : '';
+  const isOwn = !!(s.uid && s.uid === myUid) || nextFnName === 'showMyStoryAt';
+
+  // Clean up header & hide static duplicate progress bar
+  const closeBtn = document.querySelector('#overlay-story button[onclick="closeStoryScreen()"]');
+  const hdrWrap = closeBtn?.closest('div[style*="z-index:5"]');
+  if (hdrWrap) {
+    hdrWrap.style.background = 'linear-gradient(180deg,rgba(0,0,0,0.78),rgba(0,0,0,0.22) 80%,transparent)';
+    hdrWrap.style.margin = '-12px -12px 0';
+    hdrWrap.style.padding = '22px 12px 10px';
+    hdrWrap.style.zIndex = '16';
+    const staticBar = hdrWrap.querySelector('div[style*="rgba(255,255,255,0.25)"]');
+    if (staticBar) staticBar.style.display = 'none';
+    const avBox = hdrWrap.querySelector('.mini-avatar');
+    if (avBox) {
+      if (s.authorDp) { avBox.style.backgroundImage = `url('${s.authorDp}')`; avBox.textContent = ''; }
+      else { avBox.style.backgroundImage = ''; avBox.textContent = '👤'; }
+      avBox.style.cursor = 'pointer';
+      avBox.onclick = () => { if (!isOwn && s.uid) { closeStoryScreen(); openUserPublicProfile(s.uid); } };
+    }
+  }
+
+  const titleEl = document.getElementById('story-user-title');
+  if (titleEl) {
+    titleEl.textContent = `${s.authorHandle || s.authorName || 'Creator'} (${idx + 1}/${total})`;
+    titleEl.style.textShadow = '0 1px 4px #000';
+    titleEl.style.cursor = 'pointer';
+    titleEl.onclick = () => { if (!isOwn && s.uid) { closeStoryScreen(); openUserPublicProfile(s.uid); } };
+  }
+  const musEl = document.getElementById('story-music-viewer');
+  if (musEl) { musEl.textContent = '🎵 ' + (s.music || 'Tikki Nova Beat'); musEl.style.textShadow = '0 1px 4px #000'; }
+
+  const vImg = document.getElementById('story-view-img'), vVid = document.getElementById('story-view-video');
+  const vEmoji = document.getElementById('story-view-emoji'), vCap = document.getElementById('story-view-caption');
+  const liveBg = document.querySelector('#overlay-story .live-bg');
+
+  if (s.mediaType === 'video' && s.mediaUrl) {
+    vImg.style.display = 'none';
+    vVid.src = s.mediaUrl;
+    vVid.style.filter = s.filter || 'none';
+    const ts = Number(s.overlays?.trimStart || 0), te = Number(s.overlays?.trimEnd || 0);
+    vVid.ontimeupdate = (te > ts) ? () => { if (vVid.currentTime < ts || vVid.currentTime >= te) vVid.currentTime = ts; } : null;
+    vVid.style.display = 'block';
+    vVid.muted = false; vVid.play().catch(() => { vVid.muted = true; vVid.play().catch(() => {}); });
+  } else if (s.mediaUrl) {
+    vVid.style.display = 'none'; vVid.pause();
+    vImg.src = s.mediaUrl; vImg.style.filter = s.filter || 'none'; vImg.style.display = 'block';
+  } else {
+    vImg.style.display = 'none'; vVid.style.display = 'none'; vVid.pause();
+  }
+  vEmoji.style.display = 'none'; vCap.style.display = 'none';
+
+  let layer = document.getElementById('story-view-custom-layer');
+  if (!layer && liveBg) {
+    layer = document.createElement('div');
+    layer.id = 'story-view-custom-layer';
+    layer.style.cssText = 'position:absolute;inset:0;z-index:4;pointer-events:none;';
+    liveBg.appendChild(layer);
+  }
+  if (layer) {
+    const bars = Array.from({ length: total }, (_, i) => `<div style="flex:1;height:3px;border-radius:3px;background:${i <= idx ? 'linear-gradient(90deg,#facc15,#a855f7)' : 'rgba(255,255,255,0.32)'};"></div>`).join('');
+    const legacy = `${s.emoji ? `<div style="position:absolute;left:${(s.emojiPos || { x: 50 }).x}%;top:${(s.emojiPos || { y: 38 }).y}%;transform:translate(-50%,-50%);font-size:48px;">${esc(s.emoji)}</div>` : ''}${s.text ? `<div style="position:absolute;left:${(s.textPos || { x: 50 }).x}%;top:${(s.textPos || { y: 62 }).y}%;transform:translate(-50%,-50%);background:rgba(9,2,20,0.68);padding:8px 14px;border-radius:16px;font-size:15px;font-weight:800;text-align:center;max-width:85%;border:1px solid rgba(250,204,21,0.55);color:#fff;">${esc(s.text)}</div>` : ''}`;
+    layer.style.display = 'block';
+    layer.innerHTML = `
+      <div style="position:absolute;top:8px;left:12px;right:12px;display:flex;gap:4px;z-index:17;">${bars}</div>
+      ${renderOverlaysHtml(s.overlays)}${legacy}
+      <div style="position:absolute;top:52%;left:8px;right:8px;display:flex;justify-content:space-between;pointer-events:auto;">
+        <button class="icon-btn" style="background:rgba(0,0,0,0.55);" onclick="${nextFnName}(${idx - 1})">‹</button>
+        <button class="icon-btn" style="background:rgba(0,0,0,0.55);" onclick="${nextFnName}(${idx + 1})">›</button>
+      </div>
+      ${isOwn ? `<button class="follow-btn" style="position:absolute;top:70px;right:12px;pointer-events:auto;background:linear-gradient(90deg,#9333ea,#c026d3);z-index:17;" onclick="closeStoryScreen();openStoryStudio()">+ Add Story</button>` : ''}`;
+  }
+
+  // Bottom bar: Own Story vs Other User Story
+  const botWrap = document.getElementById('story-views-drawer')?.previousElementSibling?.lastElementChild;
+  if (botWrap) {
+    const viewCnt = Array.isArray(s.viewers) ? s.viewers.length : 0;
+    const likedBy = Array.isArray(s.likedBy) ? s.likedBy : [];
+    const liked = !!(myUid && likedBy.includes(myUid));
+    const commCnt = Array.isArray(s.commentList) ? s.commentList.length : 0;
+    const sDocId = esc(s.docId || '');
+
+    if (isOwn) {
+      botWrap.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <button class="follow-btn" style="padding:9px 14px;font-size:12px;" onclick="openViewsDrawer()">👁️ ${viewCnt} View${viewCnt === 1 ? '' : 's'}</button>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <button class="follow-btn" style="padding:9px 14px;font-size:12px;background:linear-gradient(90deg,#9333ea,#c026d3);" onclick="openMutualStoryShareModal('${sDocId}')">↗️ Share</button>
+            <button class="icon-btn" style="background:rgba(15,5,32,0.78);border-color:rgba(255,255,255,0.28);" onclick="openOwnStoryMenu('${sDocId}')">⋮</button>
+          </div>
+        </div>`;
+    } else {
+      botWrap.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+          <div style="display:flex;gap:8px;align-items:center;">
+            <button class="follow-btn" id="st-like-btn-${sDocId}" style="padding:8px 13px;background:${liked ? 'rgba(236,72,153,0.45)' : 'rgba(15,5,32,0.75)'};border-color:${liked ? '#ec4899' : 'rgba(255,255,255,0.25)'};" onclick="toggleStoryLike('${sDocId}')">${liked ? '❤️' : '🤍'} ${likedBy.length}</button>
+            <button class="follow-btn" id="st-comm-btn-${sDocId}" style="padding:8px 13px;background:rgba(15,5,32,0.75);" onclick="openStoryCommentsModal('${sDocId}')">💬 ${commCnt}</button>
+          </div>
+          <button class="send-gift-btn" onclick="openVideoGiftModal({uid:'${esc(s.uid || '')}',name:'${esc(s.authorName || 'Creator')}',handle:'${esc(s.authorHandle || '@Creator')}',dp:'${esc(s.authorDp || '')}'})">🎁 Gift</button>
+        </div>
+        <div class="live-input-row">
+          <input class="live-input" id="story-reply-inp" placeholder="Story par comment karein..." onkeydown="if(event.key==='Enter') submitStoryComment('${sDocId}')" />
+          <button class="icon-btn" onclick="submitStoryComment('${sDocId}')">➤</button>
+        </div>`;
+    }
+  }
+}
+
+window.showMyStoryAt = function (idx) {
+  const list = state.myStories || [];
+  if (!list.length) { closeStoryScreen(); return; }
+  if (idx < 0) idx = 0; if (idx >= list.length) { closeStoryScreen(); return; }
+  renderStoryWithOverlaysV3(list[idx], idx, list.length, 'showMyStoryAt');
+};
+window.showOtherStoryAt = function (idx) {
+  const list = window._viewingOtherStories || [];
+  if (idx < 0) idx = 0; if (idx >= list.length) { closeStoryScreen(); return; }
+  renderStoryWithOverlaysV3(list[idx], idx, list.length, 'showOtherStoryAt');
+};
+
+window.openOwnStoryMenu = function (docId) {
+  document.getElementById('modal-backdrop').style.zIndex = '96';
+  document.getElementById('modal-content').innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+      <span style="font-size:15px;font-weight:800;">⋮ Story Options</span>
+      <button class="icon-btn" onclick="closeModal()">✕</button>
+    </div>
+    <button class="follow-btn" style="width:100%;padding:11px;font-size:13px;background:#230c4a;margin-bottom:8px;" onclick="closeModal();openMutualStoryShareModal('${esc(docId)}')">↗️ Share to Mutual Friends</button>
+    <button class="primary-btn" style="background:#ef4444;" onclick="deleteOwnStory('${esc(docId)}')">🗑️ Delete Story</button>`;
+  document.getElementById('modal-backdrop').classList.add('active');
+};
+
+window.deleteOwnStory = async function (docId) {
+  closeModal();
+  if (!docId) return;
+  try {
+    await deleteDoc(doc(db, 'stories', docId));
+    state.myStories = (state.myStories || []).filter(x => x.docId !== docId);
+    closeStoryScreen();
+    showToast('🗑️ Story delete ho gayi!');
+  } catch {
+    showToast('⚠️ Delete error');
+  }
+};
+
+window.openMutualStoryShareModal = function (docId) {
+  const s = findCloudStoryByDocId(docId);
+  const mutuals = (state.usersList || []).filter(u => u.youFollow && u.followsYou && !(typeof isUserBlocked === 'function' && isUserBlocked(u.id)));
+  document.getElementById('modal-backdrop').style.zIndex = '96';
+  const rows = mutuals.length ? mutuals.map(u => {
+    const av = u.dpUrl ? `background-image:url('${u.dpUrl}');` : '';
+    return `
+      <div class="viewer-row">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <div class="mini-avatar" style="${av}">${u.dpUrl ? '' : '👤'}</div>
+          <div><b>${esc(u.handle)}</b><div style="font-size:11px;color:#4ade80;">✓ Mutual Follow</div></div>
+        </div>
+        <button class="follow-btn" style="background:linear-gradient(90deg,#facc15,#eab308);color:#2e1065;font-weight:800;" onclick="sendStoryToMutualFriend('${esc(u.id)}','${esc(u.handle)}','${esc(s?.mediaUrl || '')}')">Send ➤</button>
+      </div>`;
+  }).join('') : '<div style="text-align:center;padding:24px;color:#c4b5fd;font-size:12px;">Abhi koi Mutual Follow friend nahi hai. Jab dono ek-dusre ko Follow Back karenge tab yahan dikhenge!</div>';
+  document.getElementById('modal-content').innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+      <span style="font-size:15.5px;font-weight:800;">↗️ Share Story (Mutual Friends)</span>
+      <button class="icon-btn" onclick="closeModal()">✕</button>
+    </div>
+    <div style="max-height:280px;overflow-y:auto;">${rows}</div>`;
+  document.getElementById('modal-backdrop').classList.add('active');
+};
+
+window.sendStoryToMutualFriend = async function (toUid, toHandle, mediaUrl) {
+  const myUid = auth.currentUser ? auth.currentUser.uid : '';
+  if (!myUid || !toUid) return;
+  closeModal();
+  const txt = mediaUrl ? `📖 Shared Story: ${mediaUrl}` : `📖 ${state.profile.handle} ne apni Story share ki!`;
+  await addDoc(collection(db, 'messages'), { fromUid: myUid, toUid, text: txt, createdAt: Date.now() }).catch(() => {});
+  showToast(`📤 ${toHandle} ko Story bhej di gayi!`);
+};
+
+window.toggleStoryLike = async function (docId) {
+  const myUid = auth.currentUser ? auth.currentUser.uid : '';
+  const s = findCloudStoryByDocId(docId);
+  if (!myUid || !s || !docId) return;
+  const lb = Array.isArray(s.likedBy) ? [...s.likedBy] : [];
+  const already = lb.includes(myUid);
+  if (already) s.likedBy = lb.filter(x => x !== myUid);
+  else { lb.push(myUid); s.likedBy = lb; }
+
+  const btn = document.getElementById('st-like-btn-' + docId);
+  if (btn) {
+    btn.innerHTML = `${!already ? '❤️' : '🤍'} ${s.likedBy.length}`;
+    btn.style.background = !already ? 'rgba(236,72,153,0.45)' : 'rgba(15,5,32,0.75)';
+    btn.style.borderColor = !already ? '#ec4899' : 'rgba(255,255,255,0.25)';
+  }
+  try {
+    await updateDoc(doc(db, 'stories', docId), { likedBy: already ? arrayRemove(myUid) : arrayUnion(myUid) });
+    if (!already && s.uid && s.uid !== myUid) {
+      await addDoc(collection(db, 'notifications'), {
+        toUid: s.uid, fromUid: myUid, storyDocId: docId, storyAuthorUid: s.uid, type: 'like',
+        text: `❤️ <b>${esc(state.profile.handle)}</b> ne aapki story like ki`,
+        unread: true, createdAt: Date.now()
+      });
+    }
+  } catch {}
+};
+
+let _storyCommUnsub = null;
+let _storyReplyTarget = null;
+
+window.submitStoryComment = async function (docId) {
+  const inp = document.getElementById('story-reply-inp') || document.getElementById('st-modal-comm-inp');
+  const txt = inp ? inp.value.trim() : '';
+  const myUid = auth.currentUser ? auth.currentUser.uid : '';
+  if (!txt || !myUid || !docId) return;
+  inp.value = '';
+  const dpSmall = (state.profile.dpUrl && state.profile.dpUrl.length < 30000) ? state.profile.dpUrl : '';
+  const snap = await getDoc(doc(db, 'stories', docId)).catch(() => null);
+  if (!snap || !snap.exists()) return;
+  const sData = snap.data();
+  const list = Array.isArray(sData.commentList) ? [...sData.commentList] : [];
+
+  if (_storyReplyTarget && _storyReplyTarget.docId === docId) {
+    const tgt = list.find(c => c.id === _storyReplyTarget.cid);
+    if (tgt) {
+      if (!Array.isArray(tgt.replies)) tgt.replies = [];
+      tgt.replies.push({ uid: myUid, handle: state.profile.handle, text: txt, createdAt: Date.now() });
+    }
+    _storyReplyTarget = null;
+    const rb = document.getElementById('st-reply-bar'); if (rb) rb.style.display = 'none';
+  } else {
+    list.push({ id: 'sc_' + Date.now(), uid: myUid, handle: state.profile.handle, dp: dpSmall, text: txt, likedBy: [], likesCount: 0, replies: [], createdAt: Date.now() });
+  }
+  await updateDoc(doc(db, 'stories', docId), { commentList: list }).catch(() => {});
+  const cBtn = document.getElementById('st-comm-btn-' + docId);
+  if (cBtn) cBtn.textContent = `💬 ${list.length}`;
+
+  if (sData.uid && sData.uid !== myUid) {
+    await addDoc(collection(db, 'notifications'), {
+      toUid: sData.uid, fromUid: myUid, storyDocId: docId, storyAuthorUid: sData.uid, type: 'comment',
+      text: `💬 <b>${esc(state.profile.handle)}</b> ne aapki story par comment kiya: "${esc(txt)}"`,
+      unread: true, createdAt: Date.now()
+    }).catch(() => {});
+  }
+  showToast('💬 Story comment sent!');
+};
+
+window.toggleStoryCommentLike = async function (docId, cid) {
+  const myUid = auth.currentUser ? auth.currentUser.uid : '';
+  if (!myUid || !docId || !cid) return;
+  const snap = await getDoc(doc(db, 'stories', docId)).catch(() => null);
+  if (!snap || !snap.exists()) return;
+  const list = Array.isArray(snap.data().commentList) ? [...snap.data().commentList] : [];
+  const item = list.find(x => x.id === cid);
+  if (!item) return;
+  const lb = Array.isArray(item.likedBy) ? [...item.likedBy] : [];
+  const already = lb.includes(myUid);
+  item.likedBy = already ? lb.filter(x => x !== myUid) : [...lb, myUid];
+  item.likesCount = item.likedBy.length;
+  await updateDoc(doc(db, 'stories', docId), { commentList: list }).catch(() => {});
+};
+
+window.openStoryCommentsModal = function (docId) {
+  if (!docId) return;
+  _storyReplyTarget = null;
+  if (_storyCommUnsub) { try { _storyCommUnsub(); } catch {} _storyCommUnsub = null; }
+  document.getElementById('modal-backdrop').style.zIndex = '96';
+  document.getElementById('modal-content').innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+      <span style="font-size:15px;font-weight:800;">💬 Story Comments</span>
+      <button class="icon-btn" onclick="closeStoryCommentsModal()">✕</button>
+    </div>
+    <div id="st-comm-list-box" style="max-height:250px;overflow-y:auto;margin-bottom:8px;">Loading...</div>
+    <div id="st-reply-bar" style="display:none;background:#230c4a;padding:5px 10px;border-radius:10px;font-size:11px;color:#fde047;margin-bottom:6px;justify-content:space-between;"></div>
+    <div class="live-input-row">
+      <input class="live-input" id="st-modal-comm-inp" placeholder="Comment ya Reply likhein..." onkeydown="if(event.key==='Enter') submitStoryComment('${esc(docId)}')" />
+      <button class="send-gift-btn" onclick="submitStoryComment('${esc(docId)}')">Send</button>
+    </div>`;
+  document.getElementById('modal-backdrop').classList.add('active');
+
+  const myUid = auth.currentUser ? auth.currentUser.uid : '';
+  _storyCommUnsub = onSnapshot(doc(db, 'stories', docId), snap => {
+    const box = document.getElementById('st-comm-list-box'); if (!box) return;
+    const rows = (snap.exists() && Array.isArray(snap.data().commentList)) ? snap.data().commentList : [];
+    box.innerHTML = rows.length ? rows.map(c => {
+      const liked = Array.isArray(c.likedBy) && myUid && c.likedBy.includes(myUid);
+      const reps = Array.isArray(c.replies) ? c.replies : [];
+      const repHtml = reps.length ? `<div style="margin-left:20px;margin-top:6px;padding-left:8px;border-left:2px solid rgba(168,85,247,0.4);">${reps.map(r => `<div style="font-size:11.5px;margin-bottom:3px;"><b style="cursor:pointer;color:#fde047;" onclick="closeStoryCommentsModal();closeStoryScreen();openUserPublicProfile('${esc(r.uid || '')}')">${esc(r.handle)}</b>: ${esc(r.text)}</div>`).join('')}</div>` : '';
+      return `
+        <div style="padding:8px 0;border-bottom:1px solid rgba(168,85,247,0.16);">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+            <div style="display:flex;gap:8px;align-items:flex-start;">
+              <div class="mini-avatar" style="width:28px;height:28px;cursor:pointer;${c.dp ? `background-image:url('${c.dp}');` : ''}" onclick="closeStoryCommentsModal();closeStoryScreen();openUserPublicProfile('${esc(c.uid || '')}')">${c.dp ? '' : '👤'}</div>
+              <div>
+                <div style="font-size:12px;"><b style="cursor:pointer;color:#fde047;" onclick="closeStoryCommentsModal();closeStoryScreen();openUserPublicProfile('${esc(c.uid || '')}')">${esc(c.handle || '@User')}</b></div>
+                <div style="font-size:12.5px;color:#f3e8ff;">${esc(c.text || '')}</div>
+                <div style="font-size:10.5px;color:var(--gold);font-weight:700;margin-top:3px;cursor:pointer;" onclick="window._setStoryReply('${esc(docId)}','${esc(c.id)}','${esc(c.handle)}')">↩️ Reply</div>
+              </div>
+            </div>
+            <button class="follow-btn" style="padding:2px 8px;font-size:10.5px;background:rgba(255,255,255,0.08);" onclick="toggleStoryCommentLike('${esc(docId)}','${esc(c.id)}')">${liked ? '❤️' : '🤍'} ${c.likesCount || 0}</button>
+          </div>
+          ${repHtml}
+        </div>`;
+    }).join('') : '<div style="text-align:center;padding:20px;color:#c4b5fd;font-size:12px;">Abhi koi comment nahi hai!</div>';
+  });
+};
+window.closeStoryCommentsModal = function () {
+  if (_storyCommUnsub) { try { _storyCommUnsub(); } catch {} _storyCommUnsub = null; }
+  _storyReplyTarget = null;
+  closeModal();
+};
+window._setStoryReply = function (docId, cid, handle) {
+  _storyReplyTarget = { docId, cid, handle };
+  const bar = document.getElementById('st-reply-bar');
+  if (bar) { bar.style.display = 'flex'; bar.innerHTML = `<span>↩️ Replying to <b>${esc(handle)}</b></span><span style="cursor:pointer;" onclick="_storyReplyTarget=null;this.parentElement.style.display='none';">✕</span>`; }
+  document.getElementById('st-modal-comm-inp')?.focus();
+};
+
+// Upgrade Notifications with Profile Open + Comment Like / Reply Buttons
+onAuthStateChanged(auth, user => {
+  if (!user) return;
+  onSnapshot(query(collection(db, 'notifications'), where('toUid', '==', user.uid)), snap => {
+    snap.forEach(d => {
+      const x = d.data();
+      _richNotifMeta[d.id] = { fromUid: x.fromUid || '', postDocId: x.postDocId || '', storyDocId: x.storyDocId || '', type: x.type || '' };
+    });
+    if (document.getElementById('overlay-notifications')?.classList.contains('active')) window.renderNotifications();
+  });
+});
+
+window.renderNotifications = function () {
+  window.updateNotifBadge();
+  const box = document.getElementById('full-notif-list-box');
+  if (!box) return;
+  const list = state.notifications || [];
+  if (!list.length) {
+    box.innerHTML = '<div class="card-box" style="text-align:center;color:#c4b5fd;font-size:12.5px;margin-top:20px;">Abhi koi notification nahi hai.</div>';
+    return;
+  }
+  box.innerHTML = list.map(n => {
+    const meta = _richNotifMeta[n.id] || {};
+    const profBtn = meta.fromUid
+      ? `<button class="follow-btn" style="padding:3px 9px;font-size:10.5px;background:#230c4a;" onclick="event.stopPropagation();markOneNotifRead('${esc(n.id)}');closeNotificationsOverlay();openUserPublicProfile('${esc(meta.fromUid)}')">👤 Profile</button>` : '';
+    const replyBtn = meta.storyDocId
+      ? `<button class="follow-btn" style="padding:3px 9px;font-size:10.5px;background:linear-gradient(90deg,#9333ea,#c026d3);" onclick="event.stopPropagation();markOneNotifRead('${esc(n.id)}');openStoryCommentsModal('${esc(meta.storyDocId)}')">💬 Like / Reply</button>`
+      : (meta.postDocId ? `<button class="follow-btn" style="padding:3px 9px;font-size:10.5px;background:linear-gradient(90deg,#9333ea,#c026d3);" onclick="event.stopPropagation();markOneNotifRead('${esc(n.id)}');openCloudPostComments('${esc(meta.postDocId)}')">💬 Like / Reply</button>` : '');
+    return `
+      <div class="notif-card ${n.unread ? 'unread' : ''}" style="cursor:pointer;" onclick="markOneNotifRead('${esc(n.id)}');${meta.fromUid ? `closeNotificationsOverlay();openUserPublicProfile('${esc(meta.fromUid)}')` : ''}">
+        <div class="notif-icon">${n.icon || '🔔'}</div>
+        <div style="flex:1;">
+          <div style="font-size:13px;line-height:1.4;color:#f3e8ff;">${n.text}</div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:6px;flex-wrap:wrap;">
+            <span style="font-size:11px;color:#a78bfa;">${esc(n.time || '')} ${n.unread ? '• <b style="color:var(--gold);">New</b>' : ''}</span>
+            <div style="display:flex;gap:5px;">${profBtn}${replyBtn}</div>
+          </div>
+        </div>
+      </div>`;
+  }).join('');
+};
