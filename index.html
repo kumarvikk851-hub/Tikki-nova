@@ -4397,28 +4397,6 @@ window.toggleUserFollow = async function (targetUid) {
         }
       } catch (e) { showToast('⚠️ Follow error: ' + (e.message || e)); }
     };
-      const myUid = auth.currentUser ? auth.currentUser.uid : '';
-      const u = state.usersList.find(x => x.id === targetUid);
-      if (!myUid || !u) return;
-      const fRef = doc(db, 'follows', myUid + '_' + targetUid);
-      try {
-        if (u.youFollow) {
-          await deleteDoc(fRef);
-          showToast(`Unfollowed ${u.handle}`);
-        } else {
-          await setDoc(fRef, { fromUid: myUid, toUid: targetUid, createdAt: Date.now() });
-          await addDoc(collection(db, 'notifications'), {
-            toUid: targetUid,
-            fromUid: myUid,
-            type: 'follow',
-            text: `➕ <b>${escapeHtml(state.profile.handle)}</b> ne aapko follow kiya`,
-            unread: true,
-            createdAt: Date.now()
-          });
-          showToast(u.followsYou ? `🤝 Mutual Follow! Ab ${u.handle} ko Message karein!` : `✓ Following ${u.handle}`);
-        }
-      } catch (e) { showToast('⚠️ Follow error: ' + (e.message || e)); }
-    };
 
     window.renderChatModal = function () {
       const u = state.usersList.find(x => x.id === state.activeChatUserId); if (!u) return;
