@@ -5887,3 +5887,261 @@ window.renderNotifications = function () {
     }
   };
 })();
+/* ================= STEP 6: STORY VIEWS REAL-TIME FIX + CLEAN CHAT '+' MEDIA MENU ================= */
+(() => {
+  let _s6ActiveStory = null;
+  let _s6StoryUnsub = null;
+  let _s6DrawerTab = 'viewers';
+  const _s6ProfCache = {};
+
+  function findStoryS6(docId) {
+    return (window._allCloudStories || []).find(x => x.docId === docId) ||
+      (state.myStories || []).find(x => x.docId === docId) || null;
+  }
+
+  function renderDrawerRows(sObj) {
+    const isLikes = _s6DrawerTab === 'reactions';
+    const viewers = Array.isArray(sObj?.viewers) ? sObj.viewers : [];
+    const likedBy = Array.isArray(sObj?.likedBy) ? sObj.likedBy : [];
+
+    const title = document.getElementById('story-drawer-title');
+    if (title) title.textContent = `👁️ Story Views (${viewers.length})`;
+    const tView = document.getElementById('tab-viewers');
+    if (tView) {
+      tView.textContent = `Viewers (${viewers.length})`;
+      tView.classList.toggle('active', !isLikes);
+    }
+    const tReact = document.getElementById('tab-reactions');
+    if (tReact) {
+      tReact.textContent = `Likes (${likedBy.length})`;
+      tReact.classList.toggle('active', isLikes);
+    }
+
+    const listBox = document.getElementById('story-viewers-list');
+    if (!listBox) return;
+
+    if (!isLikes) {
+      if (!viewers.length) {
+        listBox.innerHTML = '<div style="text-align:center;padding:24px;color:#c4b5fd;font-size:12px;">Abhi kisi ne aapki story nahi dekhi hai.</div>';
+        return;
+      }
+      listBox.innerHTML = viewers.slice().reverse().map(v => {
+        const local = (state.usersList || []).find(u => u.id === v.uid) || _s6ProfCache[v.uid] || {};
+        const dp = v.dpUrl || local.dpUrl || '';
+        const handle = v.handle || local.handle || v.name || 'User';
+        const tm = v.at ? new Date(v.at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : '';
+        const avHtml = dp
+          ? `<img src="${esc(dp)}" style="width:100%;height:100%;object-fit:cover;border-radius:50%;" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" /><span style="display:none;width:100%;height:100%;align-items:center;justify-content:center;">👤</span>`
+          : `<span>👤</span>`;
+        return `
+          <div class="viewer-row">
+            <div style="display:flex;gap:10px;align-items:center;cursor:pointer;" onclick="closeViewsDrawer();closeStoryScreen();openUserPublicProfile('${esc(v.uid)}')">
+              <div class="mini-avatar" style="overflow:hidden;padding:0;">${avHtml}</div>
+              <div>
+                <b>${esc(handle)}</b>
+                <div style="font-size:11px;color:#c4b5fd;">Viewed ${tm}</div>
+              </div>
+            </div>
+          </div>`;
+      }).join('');
+    } else {
+      if (!likedBy.length) {
+        listBox.innerHTML = '<div style="text-align:center;padding:24px;color:#c4b5fd;font-size:12px;">Abhi kisi ne story like nahi ki hai.</div>';
+        return;
+      }
+      listBox.innerHTML = likedBy.slice().reverse().map(uid => {
+        const vMatch = viewers.find(v => v.uid === uid) || {};
+        const local = (state.usersList || []).find(u => u.id === uid) || _s6ProfCache[uid] || {};
+        const dp = vMatch.dpUrl || local.dpUrl || '';
+        const handle = vMatch.handle || local.handle || vMatch.name || local.name || 'User';
+        const avHtml = dp
+          ? `<img src="${esc(dp)}" style="width:100%;height:100%;object-fit:cover;border-radius:50%;" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" /><span style="display:none;width:100%;height:100%;align-items:center;justify-content:center;">👤</span>`
+          : `<span>👤</span>`;
+        return `
+          <div class="viewer-row">
+            <div style="display:flex;gap:10px;align-items:center;cursor:pointer;" onclick="closeViewsDrawer();closeStoryScreen();openUserPublicProfile('${esc(uid)}')">
+              <div class="mini-avatar" style="overflow:hidden;padding:0;">${avHtml}</div>
+              <div>
+                <b>${esc(handle)}</b>
+                <div style="font-size:11px;color:#f472b6;">❤️ Liked your story</div>
+              </div>
+            </div>
+          </div>`;
+      }).join('');
+    }
+  }
+
+  async function ensureRecordStoryViewS6(s) {
+    const myUid = auth.currentUser ? auth.currentUser.uid : '';
+    if (!myUid || !s || !s.docId || s.uid === myUid) return;
+    const viewers = Array.isArray(s.viewers) ? s.viewers : [];
+    if (viewers.some(v => v.uid === myUid)) return;
+
+    const rawDp = state.profile.dpUrl || auth.currentUser?.photoURL || '';
+    const entry = {
+      uid: myUid,
+      name: state.profile.name || 'User',
+      handle: state.profile.handle || '@TikkiUser',
+      dpUrl: rawDp.length < 35000 ? rawDp : '',
+      at: Date.now()
+    };
+    try {
+      await updateDoc(doc(db, 'stories', s.docId), { viewers: arrayUnion(entry) });
+    } catch (err) {
+      // Fallback agar field array initialize na ho
+      try {
+        const snap = await getDoc(doc(db, 'stories', s.docId));
+        if (snap && snap.exists()) {
+          const cur = Array.isArray(snap.data().viewers) ? [...snap.data().viewers] : [];
+          if (!cur.some(v => v.uid === myUid)) {
+            cur.push(entry);
+            await updateDoc(doc(db, 'stories', s.docId), { viewers: cur });
+          }
+        }
+      } catch (e2) {
+        console.log('Story view write error:', err, e2);
+      }
+    }
+  }
+
+  function startOwnStoryLiveSync(s) {
+    if (_s6StoryUnsub) { try { _s6StoryUnsub(); } catch {} _s6StoryUnsub = null; }
+    if (!s || !s.docId) return;
+    _s6StoryUnsub = onSnapshot(doc(db, 'stories', s.docId), snap => {
+      if (!snap.exists()) return;
+      const fresh = { ...snap.data(), docId: snap.id };
+      _s6ActiveStory = fresh;
+      const viewCnt = Array.isArray(fresh.viewers) ? fresh.viewers.length : 0;
+      const btn = document.querySelector('#story-bottom-bar button[onclick="openViewsDrawer()"]');
+      if (btn) btn.textContent = `👁️ ${viewCnt} View${viewCnt === 1 ? '' : 's'}`;
+      if (document.getElementById('story-views-drawer')?.classList.contains('active')) {
+        renderDrawerRows(fresh);
+      }
+    });
+  }
+
+  const _origShowMyStoryS6 = window.showMyStoryAt;
+  window.showMyStoryAt = function (idx) {
+    const list = state.myStories || [];
+    const s = list[idx];
+    if (s) {
+      _s6ActiveStory = s.docId ? (findStoryS6(s.docId) || s) : s;
+      startOwnStoryLiveSync(_s6ActiveStory);
+    }
+    return _origShowMyStoryS6 ? _origShowMyStoryS6(idx) : undefined;
+  };
+
+  const _origShowOtherStoryS6 = window.showOtherStoryAt;
+  window.showOtherStoryAt = function (idx) {
+    if (_s6StoryUnsub) { try { _s6StoryUnsub(); } catch {} _s6StoryUnsub = null; }
+    const list = window._viewingOtherStories || [];
+    const s = list[idx];
+    if (s) {
+      _s6ActiveStory = s;
+      ensureRecordStoryViewS6(s);
+    }
+    return _origShowOtherStoryS6 ? _origShowOtherStoryS6(idx) : undefined;
+  };
+
+  const _origCloseStoryS6 = window.closeStoryScreen;
+  window.closeStoryScreen = function () {
+    if (_s6StoryUnsub) { try { _s6StoryUnsub(); } catch {} _s6StoryUnsub = null; }
+    _s6ActiveStory = null;
+    return _origCloseStoryS6 ? _origCloseStoryS6() : undefined;
+  };
+
+  window.switchStoryTab = function (t) {
+    _s6DrawerTab = t === 'reactions' ? 'reactions' : 'viewers';
+    if (_s6ActiveStory) renderDrawerRows(_s6ActiveStory);
+  };
+
+  window.openViewsDrawer = async function () {
+    const myUid = auth.currentUser ? auth.currentUser.uid : '';
+    const s = _s6ActiveStory;
+    if (!s || !myUid || s.uid !== myUid) {
+      showToast('🚫 Story Views sirf Story Owner dekh sakta hai!');
+      return;
+    }
+    _s6DrawerTab = 'viewers';
+    document.getElementById('story-views-drawer')?.classList.add('active');
+    renderDrawerRows(s);
+
+    if (s.docId) {
+      try {
+        const snap = await getDoc(doc(db, 'stories', s.docId));
+        if (snap && snap.exists()) {
+          _s6ActiveStory = { ...snap.data(), docId: snap.id };
+          const missingUids = [];
+          (_s6ActiveStory.viewers || []).forEach(v => { if (v.uid && !v.dpUrl && !_s6ProfCache[v.uid]) missingUids.push(v.uid); });
+          (_s6ActiveStory.likedBy || []).forEach(uid => { if (uid && !_s6ProfCache[uid]) missingUids.push(uid); });
+          await Promise.all([...new Set(missingUids)].slice(0, 20).map(async uid => {
+            const ps = await getDoc(doc(db, 'publicProfiles', uid)).catch(() => null);
+            if (ps && ps.exists()) _s6ProfCache[uid] = ps.data();
+          }));
+          renderDrawerRows(_s6ActiveStory);
+        }
+      } catch {}
+    }
+  };
+
+  /* ---------- 2. CLEAN CHAT INPUT: REMOVE EMOJI/GIFT BAR & ADD '+' PHOTO/VIDEO POPUP ---------- */
+  window.toggleDmPlusMenu = function (e) {
+    if (e) e.stopPropagation();
+    const menu = document.getElementById('dm-plus-menu');
+    if (menu) menu.style.display = menu.style.display === 'flex' ? 'none' : 'flex';
+  };
+
+  const _origRenderChatS6 = window.renderChatModal;
+  window.renderChatModal = function () {
+    const res = _origRenderChatS6 ? _origRenderChatS6() : undefined;
+    const ov = document.getElementById('overlay-dm-chat');
+    if (!ov) return res;
+
+    // Purani Photo/Video/Emoji/Gift wali line hatayein
+    const oldBar = ov.querySelector('#dm-pro-tools');
+    if (oldBar) oldBar.remove();
+
+    const inpRow = ov.querySelector('.live-input-row');
+    const msgInp = ov.querySelector('#dm-msg-input');
+    if (inpRow && msgInp && !ov.querySelector('#dm-plus-btn')) {
+      const parentWrap = inpRow.parentElement;
+      if (parentWrap) parentWrap.style.position = 'relative';
+
+      const menu = document.createElement('div');
+      menu.id = 'dm-plus-menu';
+      menu.style.cssText = 'display:none;position:absolute;bottom:62px;left:12px;z-index:20;background:rgba(20,7,43,0.97);border:1.5px solid #a855f7;border-radius:16px;padding:8px;gap:10px;box-shadow:0 8px 24px rgba(0,0,0,0.75);backdrop-filter:blur(8px);';
+      menu.innerHTML = `
+        <label style="display:flex;flex-direction:column;align-items:center;gap:4px;padding:8px 12px;border-radius:12px;background:#1e0a42;border:1px solid rgba(168,85,247,0.4);cursor:pointer;" onclick="event.stopPropagation()">
+          <span style="font-size:20px;">📷</span>
+          <span style="font-size:10.5px;font-weight:800;color:#f3e8ff;">Photo</span>
+          <input type="file" accept="image/*" style="display:none;" onchange="document.getElementById('dm-plus-menu').style.display='none';sendChatMedia(event,'photo')" />
+        </label>
+        <label style="display:flex;flex-direction:column;align-items:center;gap:4px;padding:8px 12px;border-radius:12px;background:#1e0a42;border:1px solid rgba(168,85,247,0.4);cursor:pointer;" onclick="event.stopPropagation()">
+          <span style="font-size:20px;">🎥</span>
+          <span style="font-size:10.5px;font-weight:800;color:#f3e8ff;">Video</span>
+          <input type="file" accept="video/*" style="display:none;" onchange="document.getElementById('dm-plus-menu').style.display='none';sendChatMedia(event,'video')" />
+        </label>`;
+      parentWrap?.appendChild(menu);
+
+      const plusBtn = document.createElement('button');
+      plusBtn.id = 'dm-plus-btn';
+      plusBtn.type = 'button';
+      plusBtn.className = 'icon-btn';
+      plusBtn.style.cssText = 'width:38px;height:38px;font-size:20px;font-weight:900;background:linear-gradient(135deg,#9333ea,#7e22ce);border:1px solid rgba(250,204,21,0.55);flex-shrink:0;';
+      plusBtn.textContent = '+';
+      plusBtn.onclick = e => window.toggleDmPlusMenu(e);
+      inpRow.insertBefore(plusBtn, msgInp);
+
+      if (!ov.dataset.plusCloseBound) {
+        ov.dataset.plusCloseBound = '1';
+        ov.addEventListener('click', ev => {
+          if (!ev.target.closest('#dm-plus-menu') && !ev.target.closest('#dm-plus-btn')) {
+            const m = document.getElementById('dm-plus-menu');
+            if (m) m.style.display = 'none';
+          }
+        });
+      }
+    }
+    return res;
+  };
+})();
