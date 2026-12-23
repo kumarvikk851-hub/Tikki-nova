@@ -25,8 +25,6 @@ const db = getFirestore(app);
 let onlineHeartbeatTimer = null;
 let inviteUnsub = null;
 let pkChallengeUnsub = null;
-let pkOutgoingUnsub = null;
-let pkOutgoingTimer = null;
 let activePkUnsub = null;
 let activePkId = null;
 let pkFinishedHandled = false;
@@ -36,6 +34,12 @@ let pkOpponentClient = null;
 let guestAudioTrack = null;
 let guestVideoTrack = null;
 let guestTabMode = 'followers';
+
+let _outgoingPk = null;
+let _outgoingTimer = null;
+let _outgoingUnsub = null;
+let _incomingCardTimer = null;
+let _incomingSeenAt = 0;
 
 function esc(s) {
   return typeof escapeHtml === 'function' ? escapeHtml(s) : String(s || '').replace(/[<>&"']/g, '');
@@ -239,6 +243,8 @@ const _origCloseLiveForGuest = window.closeLiveScreen;
 window.closeLiveScreen = async function () {
   try { if (guestAudioTrack) { guestAudioTrack.stop(); guestAudioTrack.close(); guestAudioTrack = null; } } catch {}
   try { if (guestVideoTrack) { guestVideoTrack.stop(); guestVideoTrack.close(); guestVideoTrack = null; } } catch {}
+  clearOutgoingPkUi();
+  removeIncomingLiveCard();
   const myUid = auth.currentUser?.uid;
   if (activePkId && myUid && (window.tikkiLiveCtx?.hostUid === myUid)) {
     updateDoc(doc(db, 'pkBattles', activePkId), { active: false }).catch(() => {});
@@ -246,7 +252,7 @@ window.closeLiveScreen = async function () {
   await stopPkSystem();
   if (_origCloseLiveForGuest) return _origCloseLiveForGuest();
 };
-/* ================= 3. REAL 2-PHONE PK BATTLE (PUBLIC TOP + FOLLOWING BOTTOM + CANCEL PK) ================= */
+/* ================= 3. REAL 2-PHONE PK BATTLE (REQUEST + TIMER + DIRECT LIVE CARD) ================= */
 function getRealLiveRooms(u) {
   const now = Date.now();
   return (window.tikkiLiveCtx?.rooms || []).filter(r =>
@@ -258,25 +264,97 @@ function getRealLiveRooms(u) {
   );
 }
 
+function clearOutgoingPkUi() {
+  clearInterval(_outgoingTimer);
+  _outgoingTimer = null;
+  if (_outgoingUnsub) { try { _outgoingUnsub(); } catch {} _outgoingUnsub = null; }
+  document.getElementById('pk-sender-wait-pill')?.remove();
+  if (_outgoingPk && _outgoingPk.targetUid) {
+    const cell = document.getElementById('pk-act-' + _outgoingPk.targetUid);
+    if (cell) {
+      const d = cell.dataset;
+      cell.innerHTML = `<button class="follow-btn" style="background:linear-gradient(90deg,#ec4899,#9333ea);" onclick="sendRealPkChallenge('${esc(d.uid)}','${esc(d.name)}','${esc(d.handle)}','${esc(d.channel)}','${esc(d.mode)}')">⚔️ Challenge</button>`;
+    }
+  }
+  _outgoingPk = null;
+}
+
+function renderSenderWaitPill() {
+  if (!_outgoingPk) return;
+  const rem = Math.max(0, Math.ceil((_outgoingPk.endsAt - Date.now()) / 1000));
+  const bg = document.querySelector('#overlay-live.active .live-bg');
+  if (bg) {
+    let pill = document.getElementById('pk-sender-wait-pill');
+    if (!pill) {
+      pill = document.createElement('div');
+      pill.id = 'pk-sender-wait-pill';
+      pill.style.cssText = 'position:relative;z-index:16;margin-top:6px;background:rgba(15,5,32,0.92);border:1.5px solid #facc15;border-radius:14px;padding:7px 10px;display:flex;align-items:center;justify-content:space-between;gap:8px;box-shadow:0 4px 16px rgba(0,0,0,0.65);';
+      const liveTop = bg.querySelector('.live-top');
+      if (liveTop && liveTop.firstElementChild) liveTop.firstElementChild.appendChild(pill);
+    }
+    pill.innerHTML = `
+      <div style="font-size:11.5px;font-weight:800;color:#fff;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+        📩 Request Sent to <span style="color:#fde047;">${esc(_outgoingPk.targetHandle || _outgoingPk.targetName)}</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+        <span style="background:#9333ea;color:#fde047;border:1px solid #facc15;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:900;">⏳ ${rem}s</span>
+        <button class="follow-btn" style="padding:2px 8px;font-size:10px;background:#ef4444;border-color:#fca5a5;" onclick="cancelOutgoingPkRequest()">Cancel</button>
+      </div>`;
+  }
+
+  const cell = document.getElementById('pk-act-' + _outgoingPk.targetUid);
+  if (cell) {
+    cell.innerHTML = `
+      <div style="display:flex;align-items:center;gap:5px;">
+        <span style="background:linear-gradient(90deg,#7e22ce,#9333ea);border:1px solid #facc15;color:#fff;padding:5px 9px;border-radius:12px;font-size:11px;font-weight:800;">📩 Request</span>
+        <span style="background:#1e0a42;border:1px solid #a855f7;color:#fde047;padding:5px 8px;border-radius:12px;font-size:11px;font-weight:900;">⏱️ ${rem}s</span>
+      </div>`;
+  }
+
+  if (rem <= 0) {
+    const tUid = _outgoingPk.targetUid;
+    clearOutgoingPkUi();
+    updateDoc(doc(db, 'pkChallenges', tUid), { status: 'timeout' }).catch(() => {});
+    showToast('⌛ PK Request time khatam ho gaya (No response)');
+  }
+}
+
+window.cancelOutgoingPkRequest = async function () {
+  if (!_outgoingPk) return;
+  const tUid = _outgoingPk.targetUid;
+  clearOutgoingPkUi();
+  await updateDoc(doc(db, 'pkChallenges', tUid), { status: 'cancelled' }).catch(() => {});
+  showToast('❌ PK Request cancel kar di gayi');
+};
+
 function renderPkListModal(title, subtitle, rooms, emptyMsg, pkMode) {
   document.getElementById('modal-backdrop').style.zIndex = '95';
   const rows = rooms.length ? rooms.map(r => {
     const av = r.hostDp ? `background-image:url('${r.hostDp}');` : '';
     const busy = !!r.activePkId;
+    const isReq = _outgoingPk && _outgoingPk.targetUid === r.hostUid;
+    const rem = isReq ? Math.max(0, Math.ceil((_outgoingPk.endsAt - Date.now()) / 1000)) : 60;
+
+    let actHtml = `<button class="follow-btn" style="background:linear-gradient(90deg,#ec4899,#9333ea);" onclick="sendRealPkChallenge('${esc(r.hostUid)}','${esc(r.hostName || 'Creator')}','${esc(r.hostHandle || '')}','${esc(r.channelName)}','${esc(pkMode)}')">⚔️ Challenge</button>`;
+    if (busy) {
+      actHtml = `<span style="font-size:11px;color:#fde047;font-weight:700;">⚔️ In PK</span>`;
+    } else if (isReq) {
+      actHtml = `<div style="display:flex;align-items:center;gap:5px;"><span style="background:linear-gradient(90deg,#7e22ce,#9333ea);border:1px solid #facc15;color:#fff;padding:5px 9px;border-radius:12px;font-size:11px;font-weight:800;">📩 Request</span><span style="background:#1e0a42;border:1px solid #a855f7;color:#fde047;padding:5px 8px;border-radius:12px;font-size:11px;font-weight:900;">⏱️ ${rem}s</span></div>`;
+    }
+
     return `
       <div class="viewer-row">
-        <div style="display:flex;align-items:center;gap:10px;">
-          <div class="mini-avatar" style="${av}">${r.hostDp ? '' : '🔴'}</div>
-          <div>
-            <b>${esc(r.hostName || 'Creator')}</b>
+        <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+          <div class="mini-avatar" style="flex-shrink:0;${av}">${r.hostDp ? '' : '🔴'}</div>
+          <div style="min-width:0;">
+            <b style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(r.hostName || 'Creator')}</b>
             <div style="font-size:10.5px;color:#4ade80;">● LIVE Now • ${esc(r.hostHandle || '')}</div>
-            ${r.title ? `<div style="font-size:10px;color:#d8b4fe;">${esc(r.title)}</div>` : ''}
+            ${r.title ? `<div style="font-size:10px;color:#d8b4fe;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(r.title)}</div>` : ''}
           </div>
         </div>
-        ${busy
-          ? `<span style="font-size:11px;color:#fde047;font-weight:700;">⚔️ In PK</span>`
-          : `<button class="follow-btn" style="background:linear-gradient(90deg,#ec4899,#9333ea);" onclick="sendRealPkChallenge('${r.hostUid}','${esc(r.hostName || 'Creator')}','${esc(r.hostHandle || '')}','${esc(r.channelName)}','${pkMode}')">⚔️ Challenge</button>`
-        }
+        <div id="pk-act-${esc(r.hostUid)}" data-uid="${esc(r.hostUid)}" data-name="${esc(r.hostName || 'Creator')}" data-handle="${esc(r.hostHandle || '')}" data-channel="${esc(r.channelName || '')}" data-mode="${esc(pkMode)}" style="flex-shrink:0;">
+          ${actHtml}
+        </div>
       </div>`;
   }).join('') : `<div style="text-align:center;padding:24px;color:#c4b5fd;font-size:12px;">${emptyMsg}</div>`;
 
@@ -293,35 +371,17 @@ function renderPkListModal(title, subtitle, rooms, emptyMsg, pkMode) {
 window.openPublicPkModal = async function () {
   const u = auth.currentUser;
   const ctx = window.tikkiLiveCtx || {};
-  if (!u || ctx.hostUid !== u.uid) {
-    showToast('⚠️ Sirf LIVE Host hi PK Battle start kar sakta hai');
-    return;
-  }
-  if (activePkId) {
-    showToast('⚔️ PK Battle pehle se chal raha hai!');
-    return;
-  }
+  if (!u || ctx.hostUid !== u.uid) { showToast('⚠️ Sirf LIVE Host hi PK Battle start kar sakta hai'); return; }
+  if (activePkId) { showToast('⚔️ PK Battle pehle se chal raha hai!'); return; }
   const publicRooms = getRealLiveRooms(u).filter(r => !r.audience || r.audience === 'public');
-  renderPkListModal(
-    '🌍 Public LIVE PK Battle',
-    'Sabhi Public LIVE Creators — kisi ko bhi 2-min PK Challenge bhejein:',
-    publicRooms,
-    'Abhi koi aur Public Creator LIVE nahi hai.',
-    'public'
-  );
+  renderPkListModal('🌍 Public LIVE PK Battle', 'Sabhi Public LIVE Creators — Challenge bhejein:', publicRooms, 'Abhi koi aur Public Creator LIVE nahi hai.', 'public');
 };
 
 window.openFollowingPkModal = async function () {
   const u = auth.currentUser;
   const ctx = window.tikkiLiveCtx || {};
-  if (!u || ctx.hostUid !== u.uid) {
-    showToast('⚠️ Sirf LIVE Host hi PK Battle start kar sakta hai');
-    return;
-  }
-  if (activePkId) {
-    showToast('⚔️ PK Battle pehle se chal raha hai!');
-    return;
-  }
+  if (!u || ctx.hostUid !== u.uid) { showToast('⚠️ Sirf LIVE Host hi PK Battle start kar sakta hai'); return; }
+  if (activePkId) { showToast('⚔️ PK Battle pehle se chal raha hai!'); return; }
 
   document.getElementById('modal-backdrop').style.zIndex = '95';
   document.getElementById('modal-content').innerHTML = `
@@ -335,18 +395,9 @@ window.openFollowingPkModal = async function () {
   try {
     const folSnap = await getDocs(query(collection(db, 'follows'), where('fromUid', '==', u.uid)));
     const followedUids = new Set();
-    folSnap.forEach(d => {
-      const x = d.data();
-      if (x.toUid) followedUids.add(x.toUid);
-    });
+    folSnap.forEach(d => { const x = d.data(); if (x.toUid) followedUids.add(x.toUid); });
     const followedLiveRooms = getRealLiveRooms(u).filter(r => followedUids.has(r.hostUid));
-    renderPkListModal(
-      '👥 Following LIVE PK',
-      'Sirf wahi creators jinhe aapne Follow kiya hai aur jo abhi LIVE hain:',
-      followedLiveRooms,
-      'Jinko aapne follow kiya hai unme se abhi koi LIVE nahi hai.',
-      'following'
-    );
+    renderPkListModal('👥 Following LIVE PK', 'Sirf wahi creators jinhe aapne Follow kiya hai aur jo abhi LIVE hain:', followedLiveRooms, 'Jinko aapne follow kiya hai unme se abhi koi LIVE nahi hai.', 'following');
   } catch {
     showToast('⚠️ Following list load error');
     closeModal();
@@ -359,94 +410,140 @@ window.sendRealPkChallenge = async function (targetUid, targetName, targetHandle
   const u = auth.currentUser;
   const ctx = window.tikkiLiveCtx || {};
   const myRoom = ctx.room || {};
-  if (!u || !myRoom.channelName) return;
+  if (!u || !myRoom.channelName) { showToast('⚠️ Pehle apna LIVE shuru karein'); return; }
 
   const targetRoom = getRealLiveRooms(u).find(r => r.hostUid === targetUid);
   if (!targetRoom) { showToast('⚠️ Yeh creator abhi LIVE nahi hai'); return; }
   if (targetRoom.activePkId) { showToast('⚠️ Yeh creator abhi kisi aur PK me busy hai'); return; }
+  if (_outgoingPk && _outgoingPk.targetUid === targetUid) return;
 
-  closeModal();
+  clearOutgoingPkUi();
   const reqAt = Date.now();
-  await setDoc(doc(db, 'pkChallenges', targetUid), {
-    fromUid: u.uid,
-    fromName: state.profile.name || 'Host',
-    fromHandle: state.profile.handle || '@Host',
-    fromDp: myRoom.hostDp || '',
-    fromChannel: myRoom.channelName,
-    toUid: targetUid,
-    toName: targetName,
-    toHandle: targetHandle,
-    toChannel: targetChannel,
-    pkMode,
-    status: 'pending',
-    createdAt: reqAt
-  });
-  showToast(`⚔️ ${targetName} ko PK Request bhej di gayi! Accept ka wait karein...`);
+  _outgoingPk = {
+    targetUid,
+    targetName,
+    targetHandle: targetHandle || '@' + targetName,
+    reqAt,
+    endsAt: reqAt + 60000
+  };
 
-  if (pkOutgoingUnsub) { try { pkOutgoingUnsub(); } catch {} pkOutgoingUnsub = null; }
-  clearTimeout(pkOutgoingTimer);
-  pkOutgoingUnsub = onSnapshot(doc(db, 'pkChallenges', targetUid), snap => {
-    if (!snap.exists()) return;
-    const ch = snap.data();
-    if (ch.fromUid !== u.uid || ch.createdAt !== reqAt) return;
-    if (ch.status === 'rejected' || ch.status === 'declined') {
-      showToast(`❌ ${targetName} ne aapki PK request Reject kar di`);
-      if (pkOutgoingUnsub) { try { pkOutgoingUnsub(); } catch {} pkOutgoingUnsub = null; }
-    } else if (ch.status === 'accepted') {
-      showToast(`✅ ${targetName} ne PK Accept kar li! PK LIVE shuru ho raha hai...`);
-      if (pkOutgoingUnsub) { try { pkOutgoingUnsub(); } catch {} pkOutgoingUnsub = null; }
-    }
-  });
-  pkOutgoingTimer = setTimeout(() => {
-    if (pkOutgoingUnsub) { try { pkOutgoingUnsub(); } catch {} pkOutgoingUnsub = null; }
-  }, 65000);
+  renderSenderWaitPill();
+  _outgoingTimer = setInterval(renderSenderWaitPill, 1000);
+
+  try {
+    const myDp = myRoom.hostDp || ((state.profile.dpUrl && state.profile.dpUrl.length < 35000) ? state.profile.dpUrl : '');
+    await setDoc(doc(db, 'pkChallenges', targetUid), {
+      fromUid: u.uid,
+      fromName: state.profile.name || 'Host',
+      fromHandle: state.profile.handle || '@Host',
+      fromDp: myDp,
+      fromChannel: myRoom.channelName,
+      toUid: targetUid,
+      toName: targetName,
+      toHandle: targetHandle,
+      toChannel: targetChannel,
+      pkMode,
+      status: 'pending',
+      battleId: '',
+      createdAt: reqAt
+    });
+    showToast(`📩 ${targetHandle || targetName} ko PK Request bhej di gayi!`);
+
+    _outgoingUnsub = onSnapshot(doc(db, 'pkChallenges', targetUid), snap => {
+      if (!snap.exists() || !_outgoingPk) return;
+      const ch = snap.data();
+      if (ch.fromUid !== u.uid || ch.createdAt !== reqAt) return;
+
+      if (ch.status === 'accepted') {
+        const bid = ch.battleId;
+        clearOutgoingPkUi();
+        closeModal();
+        showToast(`✅ ${targetHandle || targetName} ne PK Accept kar li!`);
+        if (bid && !activePkId) attachPkBattle(bid);
+      } else if (ch.status === 'rejected' || ch.status === 'declined') {
+        clearOutgoingPkUi();
+        showToast(`❌ ${targetHandle || targetName} ne PK Request Reject kar di`);
+      } else if (ch.status === 'cancelled' || ch.status === 'timeout') {
+        clearOutgoingPkUi();
+      }
+    });
+  } catch (err) {
+    clearOutgoingPkUi();
+    alert('PK Request Error: ' + (err.message || err));
+  }
 };
 
-let _lastPkPromptAt = 0;
-function showIncomingPkChallenge(ch) {
-  const u = auth.currentUser;
-  const isLiveHost = u && window.tikkiLiveCtx?.hostUid === u.uid && document.getElementById('overlay-live')?.classList.contains('active');
-  if (!isLiveHost) return;
-  if (activePkId) return;
-  if (ch.createdAt && _lastPkPromptAt === ch.createdAt) return;
-  _lastPkPromptAt = ch.createdAt || Date.now();
+function removeIncomingLiveCard() {
+  clearInterval(_incomingCardTimer);
+  _incomingCardTimer = null;
+  document.getElementById('pk-receiver-live-card')?.remove();
+}
 
+function showDirectLivePkCard(ch) {
+  const u = auth.currentUser;
+  const liveOverlay = document.getElementById('overlay-live');
+  const bg = liveOverlay?.querySelector('.live-bg');
+  const isLiveHost = Boolean(u && window.tikkiLiveCtx?.hostUid === u.uid && liveOverlay?.classList.contains('active') && bg);
+  if (!isLiveHost || activePkId) return;
+  if (ch.createdAt && _incomingSeenAt === ch.createdAt) return;
+  _incomingSeenAt = ch.createdAt || Date.now();
+
+  removeIncomingLiveCard();
   if (typeof playNovaChime === 'function') playNovaChime([523.25, 659.25, 783.99], 0.35);
 
-  const av = ch.fromDp
-    ? `background-image:url('${ch.fromDp}');background-size:cover;background-position:center;`
-    : 'background:linear-gradient(135deg,#ec4899,#9333ea);';
-  const modeTag = ch.pkMode === 'following' ? '👥 Following PK Request' : '🌍 Public PK Request';
+  const card = document.createElement('div');
+  card.id = 'pk-receiver-live-card';
+  card.style.cssText = 'position:absolute;top:118px;left:12px;right:12px;z-index:90;background:linear-gradient(145deg,rgba(36,10,77,0.96),rgba(15,5,32,0.96));border:2px solid #facc15;border-radius:20px;padding:12px 14px;box-shadow:0 10px 30px rgba(0,0,0,0.8);backdrop-filter:blur(10px);';
 
-  document.getElementById('modal-backdrop').style.zIndex = '98';
-  document.getElementById('modal-content').innerHTML = `
-    <div style="text-align:center;padding:8px 0;">
-      <div style="width:68px;height:68px;border-radius:50%;margin:0 auto 8px;border:3px solid #facc15;display:flex;align-items:center;justify-content:center;font-size:30px;${av}">${ch.fromDp ? '' : '⚔️'}</div>
-      <div style="font-size:11px;font-weight:800;color:#67e8f9;margin-bottom:4px;">${modeTag}</div>
-      <div style="font-size:17px;font-weight:900;color:var(--gold);">⚔️ PK Battle Request!</div>
-      <div style="font-size:13px;color:#f3e8ff;margin:8px 0 14px;"><b>${esc(ch.fromName)}</b> (${esc(ch.fromHandle)}) aapko 2-minute LIVE PK Battle ke liye challenge kar rahe hain!</div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
-        <button class="primary-btn" style="background:#ef4444;" onclick="respondPkChallenge('rejected')">❌ Reject</button>
-        <button class="gold-btn" style="background:linear-gradient(90deg,#22c55e,#16a34a);color:#fff;" onclick="respondPkChallenge('accepted')">✅ Accept PK</button>
+  const dpHtml = ch.fromDp
+    ? `<img src="${esc(ch.fromDp)}" style="width:100%;height:100%;object-fit:cover;border-radius:50%;" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" /><span style="display:none;width:100%;height:100%;align-items:center;justify-content:center;">⚔️</span>`
+    : `<span>⚔️</span>`;
+
+  let secLeft = 60;
+  card.innerHTML = `
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;">
+      <div class="mini-avatar" style="width:46px;height:46px;border:2px solid #facc15;overflow:hidden;padding:0;flex-shrink:0;">${dpHtml}</div>
+      <div style="flex:1;min-width:0;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+          <span style="font-size:13px;font-weight:900;color:#fff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(ch.fromName || 'Creator')}</span>
+          <span id="pk-recv-timer-badge" style="background:#ef4444;color:#fff;font-size:11px;font-weight:900;padding:2px 8px;border-radius:10px;">⏱️ 60s</span>
+        </div>
+        <div style="font-size:11.5px;font-weight:800;color:#fde047;">${esc(ch.fromHandle || '@Host')}</div>
+        <div style="font-size:11px;color:#e9d5ff;margin-top:2px;">⚔️ Aapko LIVE PK Battle ke liye invite kar rahe hain!</div>
       </div>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+      <button class="primary-btn" style="background:#ef4444;padding:9px;font-size:12.5px;" onclick="respondPkChallenge('rejected')">❌ Reject</button>
+      <button class="gold-btn" style="background:linear-gradient(90deg,#22c55e,#16a34a);color:#fff;padding:9px;font-size:12.5px;" onclick="respondPkChallenge('accepted')">✅ Accept</button>
     </div>`;
-  document.getElementById('modal-backdrop').classList.add('active');
+  bg.appendChild(card);
+
+  _incomingCardTimer = setInterval(() => {
+    secLeft--;
+    const tb = document.getElementById('pk-recv-timer-badge');
+    if (tb) tb.textContent = `⏱️ ${Math.max(0, secLeft)}s`;
+    if (secLeft <= 0) removeIncomingLiveCard();
+  }, 1000);
 }
 
 window.respondPkChallenge = async function (decision) {
   const u = auth.currentUser;
+  removeIncomingLiveCard();
   closeModal();
   if (!u) return;
   const chSnap = await getDoc(doc(db, 'pkChallenges', u.uid)).catch(() => null);
   const ch = chSnap && chSnap.exists() ? chSnap.data() : null;
-  await updateDoc(doc(db, 'pkChallenges', u.uid), { status: decision }).catch(() => {});
+
   if (decision !== 'accepted' || !ch) {
+    await updateDoc(doc(db, 'pkChallenges', u.uid), { status: 'rejected' }).catch(() => {});
     showToast('❌ PK Request Rejected');
     return;
   }
 
   const battleId = 'pk_' + Date.now();
   const endsAt = Date.now() + 120000;
+  const myDp = (window.tikkiLiveCtx?.room?.hostDp) || ((state.profile.dpUrl && state.profile.dpUrl.length < 35000) ? state.profile.dpUrl : '');
+
   await setDoc(doc(db, 'pkBattles', battleId), {
     battleId,
     leftHostUid: ch.fromUid,
@@ -457,13 +554,15 @@ window.respondPkChallenge = async function (decision) {
     rightHostUid: u.uid,
     rightName: state.profile.name || ch.toName,
     rightHandle: state.profile.handle || ch.toHandle,
-    rightDp: (window.tikkiLiveCtx?.room?.hostDp) || '',
+    rightDp: myDp,
     rightChannel: ch.toChannel,
     leftScore: 0,
     rightScore: 0,
     endsAt,
     active: true
   });
+
+  await updateDoc(doc(db, 'pkChallenges', u.uid), { status: 'accepted', battleId }).catch(() => {});
   await updateDoc(doc(db, 'liveRooms', ch.fromUid), { activePkId: battleId }).catch(() => {});
   await updateDoc(doc(db, 'liveRooms', u.uid), { activePkId: battleId }).catch(() => {});
   attachPkBattle(battleId);
@@ -763,6 +862,9 @@ onAuthStateChanged(auth, user => {
   if (inviteUnsub) { try { inviteUnsub(); } catch {} inviteUnsub = null; }
   if (pkChallengeUnsub) { try { pkChallengeUnsub(); } catch {} pkChallengeUnsub = null; }
   clearInterval(onlineHeartbeatTimer);
+  removeIncomingLiveCard();
+  clearOutgoingPkUi();
+  _incomingSeenAt = 0;
   if (!user) return;
 
   startOnlineHeartbeat(user);
@@ -776,10 +878,14 @@ onAuthStateChanged(auth, user => {
   });
 
   pkChallengeUnsub = onSnapshot(doc(db, 'pkChallenges', user.uid), snap => {
-    if (!snap.exists()) return;
+    if (!snap.exists()) { removeIncomingLiveCard(); return; }
     const ch = snap.data();
-    if (ch.status === 'pending' && (Date.now() - (ch.createdAt || 0) < 60000)) {
-      showIncomingPkChallenge(ch);
+    if (ch.status === 'pending') {
+      if (Math.abs(Date.now() - (ch.createdAt || 0)) < 300000) {
+        showDirectLivePkCard(ch);
+      }
+    } else {
+      removeIncomingLiveCard();
     }
   });
 });
