@@ -6145,3 +6145,207 @@ window.renderNotifications = function () {
     return res;
   };
 })();
+/* ================= STEP 7: 13 COIN PACKS + BUY NOW -> PHONEPE / GPAY / PAYTM / UPI PAYMENT FLOW ================= */
+(() => {
+  const COIN_PACKS_13 = [
+    { price: 10,   coins: 100,    tag: '' },
+    { price: 49,   coins: 500,    tag: 'HOT' },
+    { price: 99,   coins: 1050,   tag: '' },
+    { price: 399,  coins: 4350,   tag: '' },
+    { price: 599,  coins: 6590,   tag: '' },
+    { price: 799,  coins: 9190,   tag: '' },
+    { price: 999,  coins: 11990,  tag: '' },
+    { price: 1199, coins: 14990,  tag: '' },
+    { price: 1499, coins: 19490,  tag: '' },
+    { price: 1999, coins: 26990,  tag: '' },
+    { price: 2999, coins: 41990,  tag: '' },
+    { price: 5999, coins: 86990,  tag: 'BEST' },
+    { price: 9999, coins: 149990, tag: 'MEGA' }
+  ];
+
+  function setupBuyCoinsGrid13() {
+    const buyPanel = document.getElementById('wallet-buy-panel');
+    if (!buyPanel) return;
+
+    const packGrid = buyPanel.querySelector('.pack-grid');
+    if (packGrid) {
+      packGrid.innerHTML = COIN_PACKS_13.map((p, idx) => {
+        const isSel = state.selectedPack ? (state.selectedPack.coins === p.coins && state.selectedPack.price === p.price) : (idx === 1);
+        const badge = p.tag ? `<span style="color:#4ade80;font-size:10px;font-weight:800;margin-left:3px;">${p.tag}</span>` : '';
+        return `
+          <div class="pack-card ${isSel ? 'selected' : ''}" onclick="selectPack(this, ${p.coins}, ${p.price})">
+            <div style="font-size:17px;font-weight:800;color:var(--gold);">🪙 ${p.coins.toLocaleString('en-IN')}</div>
+            <div style="font-size:13px;font-weight:700;margin-top:2px;">₹${p.price.toLocaleString('en-IN')}${badge}</div>
+          </div>`;
+      }).join('');
+    }
+
+    // Main screen se purani inline UPI app list chhupayein (ab Buy Now par khulegi)
+    const upiGrid = buyPanel.querySelector('.upi-brand-grid');
+    if (upiGrid) {
+      upiGrid.style.display = 'none';
+      if (upiGrid.previousElementSibling) upiGrid.previousElementSibling.style.display = 'none';
+    }
+
+    const buyBtn = document.getElementById('buy-upi-btn');
+    if (buyBtn) {
+      const sel = state.selectedPack || COIN_PACKS_13[1];
+      buyBtn.textContent = `🛒 Buy Now • 🪙 ${Number(sel.coins).toLocaleString('en-IN')} (₹${Number(sel.price).toLocaleString('en-IN')})`;
+      buyBtn.onclick = () => window.openWalletBuyNowPaymentModal();
+    }
+  }
+
+  window.selectPack = function (el, c, p) {
+    document.querySelectorAll('#wallet-buy-panel .pack-card').forEach(x => x.classList.remove('selected'));
+    if (el) el.classList.add('selected');
+    state.selectedPack = { coins: c, price: p };
+    const buyBtn = document.getElementById('buy-upi-btn');
+    if (buyBtn) {
+      buyBtn.textContent = `🛒 Buy Now • 🪙 ${Number(c).toLocaleString('en-IN')} (₹${Number(p).toLocaleString('en-IN')})`;
+    }
+  };
+
+  window.openWalletBuyNowPaymentModal = function () {
+    const pack = state.selectedPack || { coins: 500, price: 49 };
+    document.getElementById('modal-backdrop').style.zIndex = '96';
+    document.getElementById('modal-content').innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <div>
+          <div style="font-size:16px;font-weight:900;color:#fff;">💳 Select UPI Payment App</div>
+          <div style="font-size:12px;color:var(--gold);font-weight:800;">🪙 ${Number(pack.coins).toLocaleString('en-IN')} Coins • ₹${Number(pack.price).toLocaleString('en-IN')}</div>
+        </div>
+        <button class="icon-btn" onclick="closeModal()">✕</button>
+      </div>
+
+      <div class="upi-brand-grid" style="margin-top:8px;">
+        <div class="upi-brand-card" style="padding:12px;" onclick="payWithUpiApp('PhonePe')">
+          <svg width="34" height="34" viewBox="0 0 40 40">
+            <circle cx="20" cy="20" r="19" fill="#5f259f"/>
+            <text x="20" y="27" text-anchor="middle" font-size="22" font-weight="900" fill="#ffffff">पे</text>
+          </svg>
+          <div><div class="upi-brand-name">PhonePe</div><div class="upi-brand-sub">Open PhonePe App</div></div>
+        </div>
+
+        <div class="upi-brand-card" style="padding:12px;" onclick="payWithUpiApp('Google Pay')">
+          <div style="width:34px;height:34px;border-radius:50%;background:#fff;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+            <svg width="22" height="22" viewBox="0 0 24 24"><path fill="#EA4335" d="M12 5c1.6 0 3 .6 4.1 1.6l3.1-3.1C17.3 1.7 14.8 1 12 1 7.4 1 3.5 3.6 1.6 7.4l3.7 2.8C6.2 7.2 8.9 5 12 5z"/><path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.5c-.3 1.5-1.1 2.8-2.4 3.6l3.7 2.9c2.2-2 3.7-5 3.7-8.7z"/><path fill="#FBBC05" d="M5.3 14.8c-.2-.8-.4-1.6-.4-2.5s.1-1.7.4-2.5L1.6 7C.6 9 0 11.2 0 13.5s.6 4.5 1.6 6.5l3.7-2.9z"/><path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-3l-3.7-2.9c-1.1.7-2.5 1.2-4.3 1.2-3.1 0-5.8-2.1-6.7-5l-3.7 2.9C3.5 21.4 7.4 24 12 24z"/></svg>
+          </div>
+          <div><div class="upi-brand-name">Google Pay</div><div class="upi-brand-sub">Open GPay App</div></div>
+        </div>
+
+        <div class="upi-brand-card" style="padding:12px;" onclick="payWithUpiApp('Paytm')">
+          <div style="width:34px;height:34px;border-radius:8px;background:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:2px;flex-shrink:0;">
+            <span style="font-size:9px;font-weight:900;color:#002970;line-height:1;">pay</span>
+            <span style="font-size:9px;font-weight:900;color:#00baf2;line-height:1;">tm</span>
+          </div>
+          <div><div class="upi-brand-name">Paytm</div><div class="upi-brand-sub">Open Paytm App</div></div>
+        </div>
+
+        <div class="upi-brand-card" style="padding:12px;" onclick="payWithUpiApp('UPI')">
+          <div style="width:34px;height:34px;border-radius:8px;background:#fff;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+            <svg width="24" height="20" viewBox="0 0 24 20"><polygon points="3,2 13,10 3,18" fill="#f37021"/><polygon points="9,2 19,10 9,18" fill="#008c45"/></svg>
+          </div>
+          <div><div class="upi-brand-name">Any UPI</div><div class="upi-brand-sub">BHIM / UPI App</div></div>
+        </div>
+      </div>
+      <div style="font-size:11px;color:#c4b5fd;text-align:center;">🔒 Kisi bhi app par click karein — payment app khulega aur payment ke turant baad Coins add ho jayenge</div>`;
+    document.getElementById('modal-backdrop').classList.add('active');
+  };
+
+  window.payWithUpiApp = async function (appName) {
+    state.upiApp = appName || 'UPI';
+    closeModal();
+    if (typeof window.Razorpay === 'undefined') {
+      showToast('⚠️ Payment system load ho raha hai, 2 sec baad try karein');
+      return;
+    }
+
+    const pack = state.selectedPack || { coins: 500, price: 49 };
+    const buyBtn = document.getElementById('buy-upi-btn');
+    const origText = buyBtn ? buyBtn.textContent : '';
+    if (buyBtn) { buyBtn.disabled = true; buyBtn.textContent = `⏳ Opening ${appName}...`; }
+    showToast(`⏳ Opening ${appName} UPI...`);
+
+    try {
+      const orderRes = await fetch('/api/create-order', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ coins: pack.coins, price: pack.price })
+      });
+      const data = await orderRes.json();
+      if (!orderRes.ok || !data.orderId || !data.keyId) {
+        throw new Error(data.error || 'Order create failed');
+      }
+
+      const options = {
+        key: data.keyId,
+        amount: data.amount,
+        currency: data.currency || 'INR',
+        name: 'Tikki Nova',
+        description: `${data.coins || pack.coins} Nova Coins`,
+        order_id: data.orderId,
+        prefill: {
+          name: state.profile.name || 'Tikki User',
+          method: 'upi'
+        },
+        config: {
+          display: {
+            blocks: {
+              upi_apps: {
+                name: `Pay ₹${pack.price} via ${appName}`,
+                instruments: [{ method: 'upi', flows: ['intent', 'qr', 'collect'] }]
+              }
+            },
+            sequence: ['block.upi_apps'],
+            preferences: { show_default_blocks: false }
+          }
+        },
+        theme: { color: '#9333ea' },
+        handler: async function (response) {
+          try {
+            showToast('⏳ Verifying payment...');
+            const vRes = await fetch('/api/verify-payment', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                razorpay_order_id: response.razorpay_order_id,
+                razorpay_payment_id: response.razorpay_payment_id,
+                razorpay_signature: response.razorpay_signature
+              })
+            });
+            const vData = await vRes.json();
+            if (!vRes.ok || !vData.success) {
+              throw new Error(vData.error || 'Signature verification failed');
+            }
+            const addedCoins = Number(data.coins || pack.coins);
+            const paidInr = Number(data.amount ? data.amount / 100 : pack.price);
+            state.coins += addedCoins;
+            updateAllCoinsUI();
+            if (window.saveUserWalletToCloud) window.saveUserWalletToCloud();
+            if (window.saveCoinPurchaseToCloud) window.saveCoinPurchaseToCloud(addedCoins, paidInr, response.razorpay_payment_id);
+            showToast(`✅ Payment Verified! +${addedCoins.toLocaleString('en-IN')} Coins Added`);
+          } catch (vErr) {
+            alert('Verify Error: ' + (vErr.message || vErr));
+          }
+        },
+        modal: {
+          ondismiss: function () {
+            if (buyBtn) { buyBtn.disabled = false; buyBtn.textContent = origText; }
+          }
+        }
+      };
+
+      const rzp = new window.Razorpay(options);
+      rzp.on('payment.failed', function (resp) {
+        alert('Payment Failed: ' + ((resp.error && resp.error.description) || 'Try again'));
+      });
+      rzp.open();
+    } catch (err) {
+      alert('Payment Error: ' + (err.message || err));
+    } finally {
+      if (buyBtn) { buyBtn.disabled = false; buyBtn.textContent = origText; }
+    }
+  };
+
+  setupBuyCoinsGrid13();
+})();
