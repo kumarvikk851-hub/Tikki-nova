@@ -4363,3 +4363,1169 @@ window.renderNotifications = function () {
     }));
   });
 })();
+/* ================= STEP 3: CLEAN STORY/POST NOTIF TEXT + PROFILE DP FIX ================= */
+(() => {
+  const _s3NotifMeta = {};
+  const _s3Profiles = {};
+  const _s3UserFetchTried = new Set();
+  let _s3MyFollowing = new Set();
+  let _s3FollowersOfMe = new Set();
+  let _s3OpenInlineId = null;
+  let _s3Unsubs = [];
+
+  function findStoryS3(docId) {
+    return (window._allCloudStories || []).find(x => x.docId === docId) ||
+      (state.myStories || []).find(x => x.docId === docId) || null;
+  }
+
+  function getNotifIconS3(type) {
+    if (type === 'like') return '❤️';
+    if (type === 'comment') return '💬';
+    if (type === 'gift') return '🎁';
+    if (type === 'reply') return '↩️';
+    return '➕';
+  }
+
+  function resolveUserS3(uid, meta) {
+    const prof = _s3Profiles[uid] || {};
+    const local = (state.usersList || []).find(x => x.id === uid) || {};
+    const dp = (meta && meta.fromDp) || prof.dpUrl || local.dpUrl || '';
+    const handle = (meta && meta.fromHandle) || prof.handle || local.handle || '';
+    const name = (meta && meta.fromName) || prof.name || local.name || 'User';
+
+    if (uid && !dp && !_s3UserFetchTried.has(uid)) {
+      _s3UserFetchTried.add(uid);
+      getDoc(doc(db, 'users', uid)).then(snap => {
+        if (snap && snap.exists()) {
+          const p = snap.data()?.profile || {};
+          if (p.dpUrl || p.handle || p.name) {
+            _s3Profiles[uid] = {
+              ...(_s3Profiles[uid] || {}),
+              dpUrl: p.dpUrl || _s3Profiles[uid]?.dpUrl || '',
+              handle: p.handle || _s3Profiles[uid]?.handle || '',
+              name: p.name || _s3Profiles[uid]?.name || ''
+            };
+            if (document.getElementById('overlay-notifications')?.classList.contains('active')) {
+              window.renderNotifications();
+            }
+          }
+        }
+      }).catch(() => {});
+    }
+    return { dp, handle, name };
+  }
+
+  function formatCleanNotifText(rawText, type, meta) {
+    const txt = String(rawText || '');
+    if (txt.includes('liked your story') || txt.includes('commented on your story') ||
+        txt.includes('liked your post') || txt.includes('commented on your post') ||
+        txt.includes('replied on your story comment') || txt.includes('started following you') ||
+        txt.includes('gift on your story')) {
+      return txt;
+    }
+    const qMatch = txt.match(/:\s*(&quot;|")([\s\S]*)(&quot;|")$/);
+    const quoted = qMatch ? `: "${qMatch[2]}"` : '';
+    if (txt.includes('ne aapki story like ki')) return '❤️ liked your story';
+    if (txt.includes('ne aapki story par comment kiya')) return '💬 commented on your story' + quoted;
+    if (txt.includes('ne aapka post like kiya')) return '❤️ liked your post';
+    if (txt.includes('ne comment kiya')) return '💬 commented on your post' + quoted;
+    if (txt.includes('ne aapko follow kiya')) return '➕ started following you';
+    if (txt.includes('ne aapke') && txt.includes('reply kiya')) return '↩️ replied on your comment' + quoted;
+    if (type === 'gift' && meta?.giftName) {
+      return `🎁 sent ${meta.giftEmoji || '🎁'} <b>${esc(meta.giftName)}</b> gift on your story`;
+    }
+    return txt;
+  }
+
+  // 1. Story Like -> "liked your story"
+  window.toggleStoryLike = async function (docId) {
+    const myUid = auth.currentUser ? auth.currentUser.uid : '';
+    const s = findStoryS3(docId);
+    if (!myUid || !s || !docId) return;
+    if (s.uid === myUid) {
+      showToast('⚠️ Sirf Story Viewer hi story like kar sakta hai!');
+      return;
+    }
+    const lb = Array.isArray(s.likedBy) ? [...s.likedBy] : [];
+    const already = lb.includes(myUid);
+    if (already) s.likedBy = lb.filter(x => x !== myUid);
+    else { lb.push(myUid); s.likedBy = lb; }
+
+    const btn = document.getElementById('st-like-btn-' + docId);
+    if (btn) {
+      btn.innerHTML = `${!already ? '❤️' : '🤍'} ${s.likedBy.length}`;
+      btn.style.background = !already ? 'rgba(236,72,153,0.45)' : 'rgba(15,5,32,0.78)';
+      btn.style.borderColor = !already ? '#ec4899' : 'rgba(255,255,255,0.28)';
+    }
+
+    const dpSmall = (state.profile.dpUrl && state.profile.dpUrl.length < 30000) ? state.profile.dpUrl : '';
+    try {
+      await updateDoc(doc(db, 'stories', docId), { likedBy: already ? arrayRemove(myUid) : arrayUnion(myUid) });
+      if (!already && s.uid && s.uid !== myUid) {
+        await addDoc(collection(db, 'notifications'), {
+          toUid: s.uid,
+          fromUid: myUid,
+          fromHandle: state.profile.handle || '@User',
+          fromName: state.profile.name || 'User',
+          fromDp: dpSmall,
+          storyDocId: docId,
+          storyAuthorUid: s.uid,
+          type: 'like',
+          text: '❤️ liked your story',
+          unread: true,
+          createdAt: Date.now()
+        });
+      }
+    } catch {}
+  };
+
+  // 2. Story Comment -> "commented on your story"
+  window.submitStoryComment = async function (docId) {
+    const myUid = auth.currentUser ? auth.currentUser.uid : '';
+    const s = findStoryS3(docId);
+    if (!myUid || !docId) return;
+
+    const directInp = document.getElementById('story-reply-inp');
+    const modalInp = document.getElementById('st-modal-comm-inp');
+    const isDirect = Boolean(directInp && (document.activeElement === directInp || directInp.value.trim()));
+    if (s && s.uid === myUid && isDirect) {
+      showToast('⚠️ Owner apni story par comment nahi kar sakta!');
+      return;
+    }
+
+    const inp = (modalInp && modalInp.value.trim()) ? modalInp : directInp;
+    const txt = inp ? inp.value.trim() : '';
+    if (!txt) return;
+    inp.value = '';
+
+    const dpSmall = (state.profile.dpUrl && state.profile.dpUrl.length < 30000) ? state.profile.dpUrl : '';
+    const snap = await getDoc(doc(db, 'stories', docId)).catch(() => null);
+    if (!snap || !snap.exists()) return;
+    const sData = snap.data();
+    const list = Array.isArray(sData.commentList) ? [...sData.commentList] : [];
+
+    let commentId = 'sc_' + Date.now();
+    let replyToUid = '';
+
+    if (_storyReplyTarget && _storyReplyTarget.docId === docId) {
+      const tgt = list.find(c => c.id === _storyReplyTarget.cid);
+      if (tgt) {
+        if (!Array.isArray(tgt.replies)) tgt.replies = [];
+        tgt.replies.push({ uid: myUid, handle: state.profile.handle, text: txt, createdAt: Date.now() });
+        commentId = tgt.id;
+        replyToUid = tgt.uid || '';
+      }
+      _storyReplyTarget = null;
+      const rb = document.getElementById('st-reply-bar');
+      if (rb) rb.style.display = 'none';
+    } else {
+      list.push({
+        id: commentId, uid: myUid, handle: state.profile.handle, dp: dpSmall,
+        text: txt, likedBy: [], likesCount: 0, replies: [], createdAt: Date.now()
+      });
+    }
+
+    await updateDoc(doc(db, 'stories', docId), { commentList: list }).catch(() => {});
+    const cBtn = document.getElementById('st-comm-btn-' + docId);
+    if (cBtn) cBtn.textContent = `💬 ${list.length}`;
+
+    if (replyToUid && replyToUid !== myUid) {
+      await addDoc(collection(db, 'notifications'), {
+        toUid: replyToUid, fromUid: myUid,
+        fromHandle: state.profile.handle || '@User', fromName: state.profile.name || 'User', fromDp: dpSmall,
+        storyDocId: docId, storyAuthorUid: sData.uid || '', commentId,
+        type: 'reply',
+        text: `↩️ replied on your story comment: "${esc(txt)}"`,
+        unread: true, createdAt: Date.now()
+      }).catch(() => {});
+    } else if (sData.uid && sData.uid !== myUid) {
+      await addDoc(collection(db, 'notifications'), {
+        toUid: sData.uid, fromUid: myUid,
+        fromHandle: state.profile.handle || '@User', fromName: state.profile.name || 'User', fromDp: dpSmall,
+        storyDocId: docId, storyAuthorUid: sData.uid, commentId, commentText: txt,
+        type: 'comment',
+        text: `💬 commented on your story: "${esc(txt)}"`,
+        unread: true, createdAt: Date.now()
+      }).catch(() => {});
+    }
+    showToast('💬 Sent!');
+  };
+
+  // 3. Post Like -> "liked your post" (with DP & User ID)
+  window.toggleCloudPostLike = async function (docId) {
+    const myUid = auth.currentUser ? auth.currentUser.uid : '';
+    const p = (window._allCloudPosts || []).find(x => x.docId === docId || String(x.id) === String(docId));
+    if (!myUid || !p || !p.docId) return;
+    const likedBy = Array.isArray(p.likedBy) ? p.likedBy : [];
+    const already = likedBy.includes(myUid);
+    const dpSmall = (state.profile.dpUrl && state.profile.dpUrl.length < 30000) ? state.profile.dpUrl : '';
+    try {
+      if (already) {
+        await updateDoc(doc(db, 'posts', p.docId), { likedBy: arrayRemove(myUid), likes: increment(-1) });
+      } else {
+        await updateDoc(doc(db, 'posts', p.docId), { likedBy: arrayUnion(myUid), likes: increment(1) });
+        if (p.uid && p.uid !== myUid) {
+          await addDoc(collection(db, 'notifications'), {
+            toUid: p.uid, fromUid: myUid,
+            fromHandle: state.profile.handle || '@User', fromName: state.profile.name || 'User', fromDp: dpSmall,
+            postDocId: p.docId, type: 'like',
+            text: '❤️ liked your post',
+            unread: true, createdAt: Date.now()
+          });
+        }
+      }
+    } catch { showToast('⚠️ Like error'); }
+  };
+
+  // 4. Post Comment -> "commented on your post" (with DP & User ID)
+  window.submitProComment = async function (postDocId, ownerUid) {
+    const inp = document.getElementById('pro-comm-inp'), txt = inp ? inp.value.trim() : '';
+    const myUid = auth.currentUser ? auth.currentUser.uid : '';
+    if (!txt || !myUid) return;
+    inp.value = '';
+    const dpSmall = (state.profile.dpUrl && state.profile.dpUrl.length < 30000) ? state.profile.dpUrl : '';
+
+    const saveToPostArray = async () => {
+      const snap = await getDoc(doc(db, 'posts', postDocId)).catch(() => null);
+      const list = (snap && snap.exists() && Array.isArray(snap.data().commentList)) ? [...snap.data().commentList] : [];
+      if (_proReplyTarget && _proReplyTarget.postDocId === postDocId) {
+        const target = list.find(x => (x.cid || x.id) === _proReplyTarget.cid);
+        if (target) {
+          if (!Array.isArray(target.replies)) target.replies = [];
+          target.replies.push({ uid: myUid, handle: state.profile.handle, text: txt, createdAt: Date.now() });
+        }
+        _proReplyTarget = null;
+        const bar = document.getElementById('pro-reply-bar'); if (bar) bar.style.display = 'none';
+      } else {
+        list.push({ cid: 'c_' + Date.now(), uid: myUid, handle: state.profile.handle, dp: dpSmall, text: txt, likesCount: 0, likedBy: [], replies: [], createdAt: Date.now() });
+      }
+      await updateDoc(doc(db, 'posts', postDocId), { commentList: list, comments: increment(1) }).catch(() => {});
+    };
+
+    if (_commFallbackMap[postDocId]) {
+      await saveToPostArray();
+    } else {
+      try {
+        if (_proReplyTarget && _proReplyTarget.postDocId === postDocId) {
+          const t = _proReplyTarget; _proReplyTarget = null;
+          const bar = document.getElementById('pro-reply-bar'); if (bar) bar.style.display = 'none';
+          await updateDoc(doc(db, 'posts', postDocId, 'comments', t.cid), {
+            replies: arrayUnion({ uid: myUid, handle: state.profile.handle, text: txt, createdAt: Date.now() })
+          });
+        } else {
+          await addDoc(collection(db, 'posts', postDocId, 'comments'), {
+            uid: myUid, handle: state.profile.handle, dp: dpSmall, text: txt, likesCount: 0, likedBy: [], replies: [], createdAt: Date.now()
+          });
+        }
+        await updateDoc(doc(db, 'posts', postDocId), { comments: increment(1) }).catch(() => {});
+      } catch {
+        _commFallbackMap[postDocId] = true;
+        await saveToPostArray();
+      }
+    }
+
+    if (ownerUid && ownerUid !== myUid) {
+      await addDoc(collection(db, 'notifications'), {
+        toUid: ownerUid, fromUid: myUid,
+        fromHandle: state.profile.handle || '@User', fromName: state.profile.name || 'User', fromDp: dpSmall,
+        postDocId, type: 'comment',
+        text: `💬 commented on your post: "${esc(txt)}"`,
+        unread: true, createdAt: Date.now()
+      }).catch(() => {});
+    }
+  };
+
+  // 5. Follow -> "started following you" (with DP & User ID)
+  window.toggleUserFollow = async function (targetUid) {
+    const myUid = auth.currentUser ? auth.currentUser.uid : '';
+    if (!myUid || !targetUid || targetUid === myUid) return;
+    const fRef = doc(db, 'follows', myUid + '_' + targetUid);
+    const currentlyFollowing = _s3MyFollowing.has(targetUid);
+    const dpSmall = (state.profile.dpUrl && state.profile.dpUrl.length < 30000) ? state.profile.dpUrl : '';
+    try {
+      if (currentlyFollowing) {
+        _s3MyFollowing.delete(targetUid);
+        if (typeof _myFollowingSet !== 'undefined') _myFollowingSet.delete(targetUid);
+        await deleteDoc(fRef);
+        showToast('Unfollowed');
+      } else {
+        _s3MyFollowing.add(targetUid);
+        if (typeof _myFollowingSet !== 'undefined') _myFollowingSet.add(targetUid);
+        await setDoc(fRef, { fromUid: myUid, toUid: targetUid, createdAt: Date.now() });
+        await addDoc(collection(db, 'notifications'), {
+          toUid: targetUid, fromUid: myUid,
+          fromHandle: state.profile.handle || '@User', fromName: state.profile.name || 'User', fromDp: dpSmall,
+          type: 'follow',
+          text: '➕ started following you',
+          unread: true, createdAt: Date.now()
+        }).catch(() => {});
+        showToast('✓ Following!');
+      }
+    } catch (e) { showToast('⚠️ Follow error: ' + (e.message || e)); }
+  };
+
+  window.toggleNotifInlineReply = function (notifId) {
+    _s3OpenInlineId = (_s3OpenInlineId === notifId) ? null : notifId;
+    window.renderNotifications();
+    if (_s3OpenInlineId) setTimeout(() => document.getElementById('notif-reply-inp-' + notifId)?.focus(), 60);
+  };
+
+  window.sendNotifInlineReply = async function (notifId) {
+    const inp = document.getElementById('notif-reply-inp-' + notifId);
+    const txt = inp ? inp.value.trim() : '';
+    const myUid = auth.currentUser ? auth.currentUser.uid : '';
+    const meta = _s3NotifMeta[notifId] || {};
+    if (!txt || !myUid) return;
+
+    const dpSmall = (state.profile.dpUrl && state.profile.dpUrl.length < 30000) ? state.profile.dpUrl : '';
+    if (meta.storyDocId) {
+      const snap = await getDoc(doc(db, 'stories', meta.storyDocId)).catch(() => null);
+      if (snap && snap.exists()) {
+        const list = Array.isArray(snap.data().commentList) ? [...snap.data().commentList] : [];
+        let tgt = meta.commentId ? list.find(c => c.id === meta.commentId) : null;
+        if (!tgt && meta.fromUid) tgt = list.slice().reverse().find(c => c.uid === meta.fromUid) || null;
+        if (tgt) {
+          if (!Array.isArray(tgt.replies)) tgt.replies = [];
+          tgt.replies.push({ uid: myUid, handle: state.profile.handle, text: txt, createdAt: Date.now() });
+        } else {
+          const uDisp = resolveUserS3(meta.fromUid, meta);
+          list.push({ id: 'sc_' + Date.now(), uid: myUid, handle: state.profile.handle, dp: dpSmall, text: `${uDisp.handle ? uDisp.handle + ' ' : ''}${txt}`, likedBy: [], likesCount: 0, replies: [], createdAt: Date.now() });
+        }
+        await updateDoc(doc(db, 'stories', meta.storyDocId), { commentList: list }).catch(() => {});
+      }
+
+      if (meta.fromUid && meta.fromUid !== myUid) {
+        await addDoc(collection(db, 'notifications'), {
+          toUid: meta.fromUid, fromUid: myUid,
+          fromHandle: state.profile.handle || '@User', fromName: state.profile.name || 'User', fromDp: dpSmall,
+          storyDocId: meta.storyDocId, commentId: meta.commentId || '', type: 'reply',
+          text: `↩️ replied on your story comment: "${esc(txt)}"`,
+          unread: true, createdAt: Date.now()
+        }).catch(() => {});
+      }
+    }
+
+    _s3OpenInlineId = null;
+    if (typeof markOneNotifRead === 'function') markOneNotifRead(notifId);
+    window.renderNotifications();
+    showToast('↩️ Reply bhej diya gaya!');
+  };
+
+  window.notifFollowAction = async function (targetUid) {
+    if (!targetUid) return;
+    await window.toggleUserFollow(targetUid);
+    window.renderNotifications();
+  };
+
+  // 6. Clean Notification Renderer with Real Profile DP <img>
+  window.renderNotifications = function () {
+    if (typeof window.updateNotifBadge === 'function') window.updateNotifBadge();
+    const box = document.getElementById('full-notif-list-box');
+    if (!box) return;
+    const list = state.notifications || [];
+    const myUid = auth.currentUser ? auth.currentUser.uid : '';
+
+    if (!list.length) {
+      box.innerHTML = '<div class="card-box" style="text-align:center;color:#c4b5fd;font-size:12.5px;margin-top:20px;">Abhi koi notification nahi hai.</div>';
+      return;
+    }
+
+    box.innerHTML = list.map(n => {
+      const meta = _s3NotifMeta[n.id] || {};
+      const fromUid = meta.fromUid || '';
+      const uInfo = resolveUserS3(fromUid, meta);
+      const nType = n.type || meta.type;
+      const icon = getNotifIconS3(nType);
+      const cleanMsg = formatCleanNotifText(n.text, nType, meta);
+
+      const avatarInner = uInfo.dp
+        ? `<img src="${esc(uInfo.dp)}" style="width:100%;height:100%;object-fit:cover;border-radius:50%;display:block;" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" /><span style="display:none;width:100%;height:100%;align-items:center;justify-content:center;">👤</span>`
+        : `<span>👤</span>`;
+
+      const dpHtml = fromUid
+        ? `<div style="position:relative;flex-shrink:0;cursor:pointer;" onclick="event.stopPropagation();markOneNotifRead('${esc(n.id)}');closeNotificationsOverlay();openUserPublicProfile('${esc(fromUid)}')">
+            <div class="mini-avatar" style="width:44px;height:44px;overflow:hidden;padding:0;">${avatarInner}</div>
+            <span style="position:absolute;bottom:-3px;right:-3px;width:19px;height:19px;border-radius:50%;background:#14072b;border:1.5px solid #a855f7;display:flex;align-items:center;justify-content:center;font-size:10.5px;">${icon}</span>
+           </div>`
+        : `<div class="notif-icon">${icon}</div>`;
+
+      const userIdTag = (fromUid && uInfo.handle)
+        ? `<span style="color:var(--gold);font-weight:800;font-size:12.5px;cursor:pointer;" onclick="event.stopPropagation();markOneNotifRead('${esc(n.id)}');closeNotificationsOverlay();openUserPublicProfile('${esc(fromUid)}')">${esc(uInfo.handle)}</span>`
+        : '';
+
+      let followBtnHtml = '';
+      if (fromUid && myUid && fromUid !== myUid) {
+        const iFollow = _s3MyFollowing.has(fromUid);
+        const followsMe = _s3FollowersOfMe.has(fromUid);
+        if (iFollow) {
+          followBtnHtml = `<button class="follow-btn following" style="padding:4px 10px;font-size:10.5px;" onclick="event.stopPropagation();notifFollowAction('${esc(fromUid)}')">Following ✓</button>`;
+        } else if (followsMe) {
+          followBtnHtml = `<button class="follow-btn" style="padding:4px 10px;font-size:10.5px;background:linear-gradient(90deg,#facc15,#eab308);color:#2e1065;font-weight:800;" onclick="event.stopPropagation();notifFollowAction('${esc(fromUid)}')">+ Follow Back</button>`;
+        } else {
+          followBtnHtml = `<button class="follow-btn" style="padding:4px 10px;font-size:10.5px;" onclick="event.stopPropagation();notifFollowAction('${esc(fromUid)}')">+ Follow</button>`;
+        }
+      }
+
+      let replyBtnHtml = '';
+      if (nType === 'comment' && meta.storyDocId) {
+        replyBtnHtml = `<button class="follow-btn" style="padding:4px 10px;font-size:10.5px;background:linear-gradient(90deg,#9333ea,#c026d3);" onclick="event.stopPropagation();toggleNotifInlineReply('${esc(n.id)}')">↩️ Reply</button>`;
+      } else if (meta.postDocId) {
+        replyBtnHtml = `<button class="follow-btn" style="padding:4px 10px;font-size:10.5px;background:linear-gradient(90deg,#9333ea,#c026d3);" onclick="event.stopPropagation();markOneNotifRead('${esc(n.id)}');openCloudPostComments('${esc(meta.postDocId)}')">💬 Reply</button>`;
+      }
+
+      const inlineReplyBox = (_s3OpenInlineId === n.id)
+        ? `<div class="live-input-row" style="margin-top:8px;" onclick="event.stopPropagation()">
+            <input class="live-input" id="notif-reply-inp-${esc(n.id)}" style="padding:7px 11px;font-size:12px;" placeholder="${esc(uInfo.handle || 'User')} ko reply likhein..." onkeydown="if(event.key==='Enter') sendNotifInlineReply('${esc(n.id)}')" />
+            <button class="send-gift-btn" style="padding:7px 12px;font-size:11.5px;" onclick="sendNotifInlineReply('${esc(n.id)}')">Send ➤</button>
+           </div>`
+        : '';
+
+      const cardTap = fromUid
+        ? `markOneNotifRead('${esc(n.id)}');closeNotificationsOverlay();openUserPublicProfile('${esc(fromUid)}')`
+        : `markOneNotifRead('${esc(n.id)}')`;
+
+      return `
+        <div class="notif-card ${n.unread ? 'unread' : ''}" style="cursor:pointer;flex-direction:column;gap:0;" onclick="${cardTap}">
+          <div style="display:flex;align-items:flex-start;gap:10px;width:100%;">
+            ${dpHtml}
+            <div style="flex:1;min-width:0;">
+              ${userIdTag ? `<div style="margin-bottom:2px;">${userIdTag}</div>` : ''}
+              <div style="font-size:12.5px;line-height:1.4;color:#f3e8ff;">${cleanMsg}</div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:7px;flex-wrap:wrap;">
+                <span style="font-size:10.5px;color:#a78bfa;">${esc(n.time || '')} ${n.unread ? '• <b style="color:var(--gold);">New</b>' : ''}</span>
+                <div style="display:flex;gap:5px;align-items:center;">${replyBtnHtml}${followBtnHtml}</div>
+              </div>
+            </div>
+          </div>
+          ${inlineReplyBox}
+        </div>`;
+    }).join('');
+  };
+
+  onAuthStateChanged(auth, user => {
+    _s3Unsubs.forEach(fn => { try { fn(); } catch {} });
+    _s3Unsubs = [];
+    _s3MyFollowing = new Set();
+    _s3FollowersOfMe = new Set();
+    if (!user) return;
+
+    _s3Unsubs.push(onSnapshot(collection(db, 'publicProfiles'), snap => {
+      snap.forEach(d => {
+        const p = d.data();
+        if (p && p.uid) _s3Profiles[p.uid] = p;
+      });
+      if (document.getElementById('overlay-notifications')?.classList.contains('active')) {
+        window.renderNotifications();
+      }
+    }));
+
+    _s3Unsubs.push(onSnapshot(query(collection(db, 'follows'), where('fromUid', '==', user.uid)), snap => {
+      const next = new Set();
+      snap.forEach(d => { const x = d.data(); if (x.toUid) next.add(x.toUid); });
+      _s3MyFollowing = next;
+      if (document.getElementById('overlay-notifications')?.classList.contains('active')) window.renderNotifications();
+    }));
+
+    _s3Unsubs.push(onSnapshot(query(collection(db, 'follows'), where('toUid', '==', user.uid)), snap => {
+      const next = new Set();
+      snap.forEach(d => { const x = d.data(); if (x.fromUid) next.add(x.fromUid); });
+      _s3FollowersOfMe = next;
+      if (document.getElementById('overlay-notifications')?.classList.contains('active')) window.renderNotifications();
+    }));
+
+    _s3Unsubs.push(onSnapshot(query(collection(db, 'notifications'), where('toUid', '==', user.uid)), snap => {
+      const rows = [];
+      snap.forEach(d => {
+        const nd = d.data();
+        _s3NotifMeta[d.id] = {
+          fromUid: nd.fromUid || '',
+          fromHandle: nd.fromHandle || '',
+          fromName: nd.fromName || '',
+          fromDp: nd.fromDp || '',
+          postDocId: nd.postDocId || '',
+          storyDocId: nd.storyDocId || '',
+          commentId: nd.commentId || '',
+          commentText: nd.commentText || '',
+          giftName: nd.giftName || '',
+          giftEmoji: nd.giftEmoji || '',
+          coins: nd.coins || 0,
+          type: nd.type || ''
+        };
+        const tm = nd.createdAt
+          ? new Date(nd.createdAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })
+          : '';
+        rows.push({
+          id: d.id,
+          type: nd.type,
+          icon: getNotifIconS3(nd.type),
+          text: nd.text || '',
+          time: tm,
+          unread: !!nd.unread,
+          createdAt: nd.createdAt || 0
+        });
+      });
+      rows.sort((a, b) => b.createdAt - a.createdAt);
+      state.notifications = rows;
+      window.renderNotifications();
+    }));
+  });
+})();
+/* ================= STEP 4: REELS CLEANUP, CHAT DELETE/CLEAR, COMMENT LONG-PRESS DELETE, REFER & DIAMOND VISIBILITY ================= */
+(() => {
+  /* ---------- 1 & 2. REELS TOP BAR: REMOVE BACK ARROW (←) & COIN PILL ---------- */
+  function cleanReelsTopBar() {
+    const backBtn = document.getElementById('reels-back-home-btn');
+    if (backBtn) backBtn.remove();
+    const reelsCoin = document.querySelector('#screen-reels .reels-top-overlay .coin-pill');
+    if (reelsCoin) reelsCoin.style.display = 'none';
+  }
+  cleanReelsTopBar();
+  setTimeout(cleanReelsTopBar, 300);
+
+  /* ---------- 3 & 4. CHAT LONG-PRESS SELECT/DELETE & 3-DOT CLEAR ALL CHAT ---------- */
+  let _s4SentDocs = [];
+  let _s4RecvDocs = [];
+  let _chatSelectMode = false;
+  let _chatSelectedKeys = new Set();
+  let _chatClearedMap = {};
+  let _chatHiddenKeys = new Set();
+  let _s4ChatUnsubs = [];
+
+  function loadChatDeletePrefs(uid) {
+    try { _chatClearedMap = JSON.parse(localStorage.getItem('tn_chat_cleared_' + uid) || '{}') || {}; } catch { _chatClearedMap = {}; }
+    try { _chatHiddenKeys = new Set(JSON.parse(localStorage.getItem('tn_chat_hidden_' + uid) || '[]')); } catch { _chatHiddenKeys = new Set(); }
+  }
+
+  function saveChatDeletePrefs(uid) {
+    try { localStorage.setItem('tn_chat_cleared_' + uid, JSON.stringify(_chatClearedMap)); } catch {}
+    try { localStorage.setItem('tn_chat_hidden_' + uid, JSON.stringify(Array.from(_chatHiddenKeys))); } catch {}
+    if (uid) {
+      updateDoc(doc(db, 'users', uid), {
+        chatClearedMap: _chatClearedMap,
+        chatHiddenKeys: Array.from(_chatHiddenKeys).slice(-250)
+      }).catch(() => {});
+    }
+  }
+
+  function getMsgFallbackKey(m) {
+    return `${m.fromUid || m.from || ''}_${m.toUid || ''}_${m.createdAt || 0}_${String(m.text || '').slice(0, 24)}`;
+  }
+
+  function getFilteredChatMessages(peerUid, fallbackMsgs) {
+    const myUid = auth.currentUser ? auth.currentUser.uid : '';
+    const clearedAt = Number(_chatClearedMap[peerUid] || 0);
+    const docsAll = [..._s4SentDocs, ..._s4RecvDocs].filter(m =>
+      (m.fromUid === myUid && m.toUid === peerUid) || (m.fromUid === peerUid && m.toUid === myUid)
+    );
+
+    const list = docsAll.length
+      ? docsAll.map(m => ({
+          docId: m.docId,
+          from: m.fromUid === myUid ? 'me' : 'them',
+          fromUid: m.fromUid,
+          toUid: m.toUid,
+          text: m.text || '',
+          createdAt: m.createdAt || 0,
+          mkey: m.docId || getMsgFallbackKey(m)
+        }))
+      : (fallbackMsgs || []).map((m, idx) => ({
+          docId: m.docId || '',
+          from: m.from,
+          text: m.text || '',
+          createdAt: m.createdAt || 0,
+          mkey: m.docId || `${m.from}_${m.createdAt || idx}_${String(m.text || '').slice(0, 20)}`
+        }));
+
+    return list
+      .filter(m => (m.createdAt || 0) > clearedAt && !_chatHiddenKeys.has(m.mkey) && !(m.docId && _chatHiddenKeys.has(m.docId)))
+      .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+  }
+
+  function formatChatBodyS4(text) {
+    const raw = String(text || '');
+    if (raw.startsWith('📷 Photo: https://')) {
+      const url = raw.slice('📷 Photo: '.length).trim();
+      return `<img src="${esc(url)}" style="max-width:200px;border-radius:10px;display:block;cursor:pointer;" onclick="if(!window._s4InChatSel)window.open('${esc(url)}','_blank')" />`;
+    }
+    if (raw.startsWith('🎥 Video: https://')) {
+      const url = raw.slice('🎥 Video: '.length).trim();
+      return `<video src="${esc(url)}" controls playsinline style="max-width:210px;border-radius:10px;display:block;"></video>`;
+    }
+    return esc(raw);
+  }
+
+  const _origRenderDMUsersS4 = window.renderDMUsers;
+  window.renderDMUsers = function () {
+    (state.usersList || []).forEach(u => {
+      if (u && u.id) u.messages = getFilteredChatMessages(u.id, u.messages);
+    });
+    return _origRenderDMUsersS4 ? _origRenderDMUsersS4() : undefined;
+  };
+
+  window.exitChatSelectMode = function () {
+    _chatSelectMode = false;
+    _chatSelectedKeys.clear();
+    window.renderChatModal();
+  };
+
+  window.toggleSelectAllChatMsgs = function () {
+    const u = (state.usersList || []).find(x => x.id === state.activeChatUserId);
+    if (!u) return;
+    const msgs = getFilteredChatMessages(u.id, u.messages);
+    if (_chatSelectedKeys.size === msgs.length) _chatSelectedKeys.clear();
+    else msgs.forEach(m => _chatSelectedKeys.add(m.mkey));
+    window.renderChatModal();
+  };
+
+  window.deleteSelectedChatMsgs = async function () {
+    const myUid = auth.currentUser ? auth.currentUser.uid : '';
+    const u = (state.usersList || []).find(x => x.id === state.activeChatUserId);
+    if (!myUid || !u || !_chatSelectedKeys.size) return;
+
+    const msgs = getFilteredChatMessages(u.id, u.messages);
+    const toDelete = msgs.filter(m => _chatSelectedKeys.has(m.mkey));
+    toDelete.forEach(m => {
+      _chatHiddenKeys.add(m.mkey);
+      if (m.docId) _chatHiddenKeys.add(m.docId);
+      if (m.docId && m.from === 'me') {
+        deleteDoc(doc(db, 'messages', m.docId)).catch(() => {});
+      }
+    });
+    saveChatDeletePrefs(myUid);
+    _chatSelectMode = false;
+    _chatSelectedKeys.clear();
+    window.renderChatModal();
+    showToast(`🗑️ ${toDelete.length} message${toDelete.length === 1 ? '' : 's'} deleted!`);
+  };
+
+  window.confirmClearAllChat = function (uid) {
+    document.getElementById('modal-backdrop').style.zIndex = '96';
+    document.getElementById('modal-content').innerHTML = `
+      <div style="text-align:center;margin-bottom:12px;">
+        <div style="font-size:34px;">🗑️</div>
+        <div style="font-size:16px;font-weight:900;color:#fca5a5;">Clear All Chat?</div>
+        <div style="font-size:12px;color:#d8b4fe;margin-top:5px;">Is chat ke saare messages hamesha ke liye clear ho jayenge.</div>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+        <button class="primary-btn" style="background:#230c4a;" onclick="closeModal()">Cancel</button>
+        <button class="primary-btn" style="background:#ef4444;" onclick="executeClearAllChat('${esc(uid)}')">Clear All</button>
+      </div>`;
+    document.getElementById('modal-backdrop').classList.add('active');
+  };
+
+  window.executeClearAllChat = async function (peerUid) {
+    closeModal();
+    const myUid = auth.currentUser ? auth.currentUser.uid : '';
+    if (!myUid || !peerUid) return;
+    _chatClearedMap[peerUid] = Date.now();
+    _chatSelectMode = false;
+    _chatSelectedKeys.clear();
+    saveChatDeletePrefs(myUid);
+
+    _s4SentDocs.filter(m => m.fromUid === myUid && m.toUid === peerUid).forEach(m => {
+      if (m.docId) deleteDoc(doc(db, 'messages', m.docId)).catch(() => {});
+    });
+
+    const u = (state.usersList || []).find(x => x.id === peerUid);
+    if (u) u.messages = [];
+    window.renderChatModal();
+    showToast('🗑️ All chat cleared!');
+  };
+
+  window.openChatThreeDot = function (uid) {
+    const isMuted = (typeof mutedChats !== 'undefined') ? mutedChats.includes(uid) : false;
+    const blocked = typeof isUserBlocked === 'function' && isUserBlocked(uid);
+    document.getElementById('modal-backdrop').style.zIndex = '95';
+    document.getElementById('modal-content').innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <span style="font-size:15px;font-weight:800;">⋮ Chat Options</span>
+        <button class="icon-btn" onclick="closeModal()">✕</button>
+      </div>
+      <button class="follow-btn" style="width:100%;padding:11px;margin-bottom:8px;background:#230c4a;" onclick="closeModal();openUserPublicProfile('${esc(uid)}')">👤 View Profile</button>
+      <button class="follow-btn" style="width:100%;padding:11px;margin-bottom:8px;background:rgba(239,68,68,0.18);border-color:#f87171;color:#fca5a5;" onclick="closeModal();confirmClearAllChat('${esc(uid)}')">🗑️ Clear All Chat</button>
+      <button class="follow-btn" style="width:100%;padding:11px;margin-bottom:8px;background:#230c4a;" onclick="if(typeof mutedChats!=='undefined'){if(${isMuted}) mutedChats=mutedChats.filter(x=>x!=='${uid}'); else mutedChats.push('${uid}'); try{localStorage.setItem('tn_muted_chats',JSON.stringify(mutedChats));}catch{}} showToast('🔔 Updated!'); closeModal();">${isMuted ? '🔊 Unmute Chat' : '🔕 Mute Chat'}</button>
+      <button class="follow-btn" style="width:100%;padding:11px;margin-bottom:8px;background:#230c4a;" onclick="reportCloudUser && reportCloudUser('${esc(uid)}')">🚩 Report User</button>
+      <button class="primary-btn" style="background:${blocked ? '#22c55e' : '#ef4444'};" onclick="closeModal();toggleChatBlock('${esc(uid)}')">${blocked ? '🔓 Unblock User' : '🚫 Block User'}</button>`;
+    document.getElementById('modal-backdrop').classList.add('active');
+  };
+
+  window.closeFullChatOverlay = function () {
+    _chatSelectMode = false;
+    _chatSelectedKeys.clear();
+    state.activeChatUserId = null;
+    document.getElementById('overlay-dm-chat')?.classList.remove('active');
+    window.renderDMUsers();
+  };
+
+  window.renderChatModal = function () {
+    const u = (state.usersList || []).find(x => x.id === state.activeChatUserId);
+    if (!u) return;
+    if (typeof pauseAllFeedVideos === 'function') pauseAllFeedVideos();
+    if (typeof window.markPeerChatRead === 'function') window.markPeerChatRead(u.id);
+    window._s4InChatSel = _chatSelectMode;
+
+    let ov = document.getElementById('overlay-dm-chat');
+    if (!ov) {
+      ov = document.createElement('div');
+      ov.id = 'overlay-dm-chat';
+      ov.className = 'overlay-screen';
+      ov.style.zIndex = '63';
+      document.querySelector('.app-shell')?.appendChild(ov);
+    }
+
+    const blocked = typeof isUserBlocked === 'function' && isUserBlocked(u.id);
+    const liveRoom = typeof getLiveRoomForUid === 'function' ? getLiveRoomForUid(u.id) : null;
+    const av = u.dpUrl ? `background-image:url('${u.dpUrl}');` : '';
+    const msgs = getFilteredChatMessages(u.id, u.messages);
+
+    const msgsHtml = msgs.length
+      ? msgs.map(m => {
+          const isSel = _chatSelectedKeys.has(m.mkey);
+          const selStyle = isSel ? 'outline:2px solid #facc15;box-shadow:0 0 12px rgba(250,204,21,0.45);' : '';
+          const checkBadge = _chatSelectMode
+            ? `<span style="margin-right:6px;font-size:12px;">${isSel ? '☑️' : '⬜'}</span>`
+            : '';
+          return `<div class="ai-bubble ${m.from === 'me' ? 'user' : 'bot'} s4-chat-msg" data-mkey="${esc(m.mkey)}" style="user-select:none;-webkit-user-select:none;cursor:pointer;${selStyle}">${checkBadge}${formatChatBodyS4(m.text)}</div>`;
+        }).join('')
+      : '<div style="text-align:center;color:#c4b5fd;font-size:12.5px;margin-top:40px;">Hi bolein! 👋</div>';
+
+    const headerHtml = _chatSelectMode
+      ? `<div class="top-header" style="background:#240a4d;border-bottom:1px solid var(--gold);">
+          <div class="brand-row">
+            <button class="icon-btn" onclick="exitChatSelectMode()">✕</button>
+            <div style="font-size:15px;font-weight:900;color:var(--gold);">${_chatSelectedKeys.size} Selected</div>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <button class="follow-btn" style="background:#3b1373;" onclick="toggleSelectAllChatMsgs()">All</button>
+            <button class="follow-btn" style="background:#ef4444;border-color:#fca5a5;" onclick="deleteSelectedChatMsgs()">🗑️ Delete</button>
+          </div>
+        </div>`
+      : `<div class="top-header">
+          <div class="brand-row" style="min-width:0;flex:1;">
+            <button class="icon-btn" onclick="closeFullChatOverlay()">←</button>
+            <div style="display:flex;align-items:center;gap:9px;min-width:0;cursor:pointer;" onclick="openUserPublicProfile('${esc(u.id)}')">
+              <div class="mini-avatar ${liveRoom ? 'live-dp-ring' : ''}" style="width:36px;height:36px;flex-shrink:0;${av}">${u.dpUrl ? '' : '👤'}</div>
+              <div style="min-width:0;">
+                <div style="font-size:14.5px;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(u.handle)}</div>
+                <div style="font-size:10.5px;color:${blocked ? '#fca5a5' : '#4ade80'};">${blocked ? '🚫 Blocked' : '✓ Mutual Follow • Live Chat'}</div>
+              </div>
+            </div>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
+            <button class="follow-btn" id="dm-block-toggle-btn" style="background:${blocked ? '#22c55e' : 'rgba(239,68,68,0.22)'};border-color:${blocked ? '#4ade80' : '#ef4444'};color:${blocked ? '#fff' : '#fca5a5'};font-weight:800;" onclick="toggleChatBlock('${esc(u.id)}')">${blocked ? '🔓 Unblock' : '🚫 Block'}</button>
+            <button class="icon-btn" onclick="openChatThreeDot('${esc(u.id)}')">⋮</button>
+          </div>
+        </div>`;
+
+    const existingBox = ov.querySelector('#dm-chat-msgs');
+    const prevScrollBottom = existingBox ? (existingBox.scrollHeight - existingBox.scrollTop - existingBox.clientHeight < 60) : true;
+
+    ov.innerHTML = `
+      ${headerHtml}
+      <div class="ai-messages" id="dm-chat-msgs" data-uid="${esc(u.id)}" data-blocked="${String(blocked)}" style="flex:1;height:auto;margin:10px 12px;border-radius:18px;">${msgsHtml}</div>
+      ${blocked
+        ? `<div style="margin:0 12px 14px;padding:12px;border-radius:14px;background:rgba(239,68,68,0.16);border:1px solid #ef4444;text-align:center;font-size:12px;color:#fca5a5;">
+            🚫 Aapne <b>${esc(u.handle)}</b> ko block kiya hua hai. Unblock karne ke liye upar <b>🔓 Unblock</b> dabayein.
+          </div>`
+        : `<div style="padding:0 12px 14px;">
+            <div id="dm-pro-tools" style="display:flex;gap:6px;margin-bottom:8px;overflow-x:auto;scrollbar-width:none;">
+              <label class="t-chip" style="cursor:pointer;">📷 Photo<input type="file" accept="image/*" style="display:none;" onchange="sendChatMedia(event,'photo')" /></label>
+              <label class="t-chip" style="cursor:pointer;">🎥 Video<input type="file" accept="video/*" style="display:none;" onchange="sendChatMedia(event,'video')" /></label>
+              <button class="t-chip" onclick="sendQuickChatEmoji('❤️')">❤️</button>
+              <button class="t-chip" onclick="sendQuickChatEmoji('😍')">😍</button>
+              <button class="t-chip" onclick="sendQuickChatEmoji('🔥')">🔥</button>
+              <button class="t-chip" onclick="openVideoGiftModal({uid:'${esc(u.id)}',name:'${esc(u.name)}',handle:'${esc(u.handle)}',dp:'${esc(u.dpUrl || '')}'})">🎁 Gift</button>
+            </div>
+            <div class="live-input-row">
+              <input class="live-input" id="dm-msg-input" placeholder="Message likhein..." onkeydown="if(event.key==='Enter') sendDirectMessage()" />
+              <button class="send-gift-btn" onclick="sendDirectMessage()">Send ➤</button>
+            </div>
+          </div>`
+      }`;
+    ov.classList.add('active');
+
+    const box = document.getElementById('dm-chat-msgs');
+    if (box) {
+      if (prevScrollBottom && !_chatSelectMode) box.scrollTop = box.scrollHeight;
+      let lpTimer = null, sx = 0, sy = 0, lpFired = false;
+
+      const clearLp = () => { if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; } };
+      box.addEventListener('touchstart', e => {
+        const bubble = e.target.closest('.s4-chat-msg');
+        if (!bubble || !e.touches[0]) return;
+        sx = e.touches[0].clientX; sy = e.touches[0].clientY; lpFired = false;
+        const mkey = bubble.dataset.mkey;
+        lpTimer = setTimeout(() => {
+          lpFired = true;
+          _chatSelectMode = true;
+          _chatSelectedKeys.add(mkey);
+          if (navigator.vibrate) try { navigator.vibrate(25); } catch {}
+          window.renderChatModal();
+        }, 450);
+      }, { passive: true });
+      box.addEventListener('touchmove', e => {
+        if (!lpTimer || !e.touches[0]) return;
+        if (Math.abs(e.touches[0].clientX - sx) > 8 || Math.abs(e.touches[0].clientY - sy) > 8) clearLp();
+      }, { passive: true });
+      box.addEventListener('touchend', clearLp);
+      box.addEventListener('touchcancel', clearLp);
+      box.addEventListener('mousedown', e => {
+        const bubble = e.target.closest('.s4-chat-msg');
+        if (!bubble) return;
+        lpFired = false;
+        const mkey = bubble.dataset.mkey;
+        lpTimer = setTimeout(() => {
+          lpFired = true;
+          _chatSelectMode = true;
+          _chatSelectedKeys.add(mkey);
+          window.renderChatModal();
+        }, 480);
+      });
+      box.addEventListener('mouseup', clearLp);
+      box.addEventListener('mouseleave', clearLp);
+      box.addEventListener('click', e => {
+        if (lpFired) { lpFired = false; return; }
+        const bubble = e.target.closest('.s4-chat-msg');
+        if (!bubble || !_chatSelectMode) return;
+        const mkey = bubble.dataset.mkey;
+        if (_chatSelectedKeys.has(mkey)) _chatSelectedKeys.delete(mkey);
+        else _chatSelectedKeys.add(mkey);
+        if (_chatSelectedKeys.size === 0) _chatSelectMode = false;
+        window.renderChatModal();
+      });
+    }
+  };
+
+  /* ---------- 5. MY PROFILE -> POST COMMENTS LONG-PRESS DELETE + FIX "undefined:" ---------- */
+  let _activeCommPostObj = null;
+  let _pendingDelComment = null;
+
+  function findPostAnyS4(docIdOrPid) {
+    return (window._allCloudPosts || []).find(x => x.docId === docIdOrPid || String(x.id) === String(docIdOrPid)) ||
+      (state.userPosts || []).find(x => x.docId === docIdOrPid || String(x.id) === String(docIdOrPid)) || null;
+  }
+
+  window.openPostComments = function (pid) {
+    const p = findPostAnyS4(pid);
+    if (!p) { showToast('⚠️ Post nahi mila'); return; }
+    if (p.docId) {
+      window.openCloudPostComments(p.docId);
+    } else {
+      window.openCloudPostComments(String(p.id));
+    }
+  };
+
+  function renderProCommentsS4(rows, postObj, isFallback) {
+    const box = document.getElementById('pro-comm-list');
+    if (!box) return;
+    const myUid = auth.currentUser ? auth.currentUser.uid : '';
+    const isPostOwner = Boolean((postObj.uid && myUid && postObj.uid === myUid) || state.userPosts.some(x => x.docId === postObj.docId || String(x.id) === String(postObj.id)));
+
+    if (!rows.length) {
+      box.innerHTML = '<div style="text-align:center;padding:20px;color:#c4b5fd;font-size:12px;">Abhi koi comment nahi hai! Pehla comment karein 👇</div>';
+      return;
+    }
+
+    box.innerHTML = rows.map(c => {
+      const cid = c.cid || c.id || '';
+      const cName = c.handle || c.user || '@User';
+      const liked = Array.isArray(c.likedBy) && myUid && c.likedBy.includes(myUid);
+      const canDelComment = isPostOwner || (c.uid && myUid && c.uid === myUid);
+      const reps = Array.isArray(c.replies) ? c.replies : [];
+
+      const repHtml = reps.length
+        ? `<div id="reps-${esc(cid)}" style="display:none;margin-left:20px;margin-top:6px;padding-left:8px;border-left:2px solid rgba(168,85,247,0.4);">${reps.map((r, rIdx) => {
+            const rName = r.handle || r.user || '@User';
+            const canDelRep = isPostOwner || (r.uid && myUid && r.uid === myUid);
+            return `<div class="s4-comm-row" data-cid="${esc(cid)}" data-ridx="${rIdx}" data-candel="${canDelRep ? '1' : '0'}" style="font-size:11.5px;margin-bottom:4px;padding:3px 4px;border-radius:6px;user-select:none;-webkit-user-select:none;"><b style="cursor:pointer;color:#fde047;" onclick="closeProComments();openUserPublicProfile('${esc(r.uid || '')}')">${esc(rName)}</b>: ${esc(r.text)}</div>`;
+          }).join('')}</div>`
+        : '';
+
+      return `
+        <div class="s4-comm-row" data-cid="${esc(cid)}" data-ridx="-1" data-candel="${canDelComment ? '1' : '0'}" style="padding:8px 4px;border-bottom:1px solid rgba(168,85,247,0.16);user-select:none;-webkit-user-select:none;border-radius:8px;">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+            <div style="display:flex;gap:8px;align-items:flex-start;">
+              <div class="mini-avatar" style="width:28px;height:28px;cursor:pointer;${c.dp ? `background-image:url('${c.dp}');` : ''}" onclick="closeProComments();openUserPublicProfile('${esc(c.uid || '')}')">${c.dp ? '' : '👤'}</div>
+              <div>
+                <div style="font-size:12px;"><b style="cursor:pointer;color:#fde047;" onclick="closeProComments();openUserPublicProfile('${esc(c.uid || '')}')">${esc(cName)}</b></div>
+                <div style="font-size:12.5px;color:#f3e8ff;">${esc(c.text || '')}</div>
+                <div style="display:flex;gap:12px;font-size:10.5px;color:#c4b5fd;margin-top:3px;">
+                  <span style="cursor:pointer;color:var(--gold);font-weight:700;" onclick="setProReply('${esc(postObj.docId || postObj.id)}','${esc(cid)}','${esc(cName)}')">↩️ Reply</span>
+                  ${reps.length ? `<span style="cursor:pointer;" onclick="const el=document.getElementById('reps-${esc(cid)}');if(el) el.style.display=el.style.display==='none'?'block':'none';">View Replies (${reps.length})</span>` : ''}
+                </div>
+              </div>
+            </div>
+            <button class="follow-btn" style="padding:2px 8px;font-size:10.5px;background:rgba(255,255,255,0.08);" onclick="toggleProCommLike('${esc(postObj.docId || postObj.id)}','${esc(cid)}',${liked},${!!isFallback})">${liked ? '❤️' : '🤍'} ${c.likesCount || 0}</button>
+          </div>
+          ${repHtml}
+        </div>`;
+    }).join('');
+
+    let cTimer = null, csx = 0, csy = 0;
+    const clearC = () => { if (cTimer) { clearTimeout(cTimer); cTimer = null; } };
+    box.ontouchstart = e => {
+      const row = e.target.closest('.s4-comm-row');
+      if (!row || row.dataset.candel !== '1' || !e.touches[0]) return;
+      csx = e.touches[0].clientX; csy = e.touches[0].clientY;
+      cTimer = setTimeout(() => {
+        if (navigator.vibrate) try { navigator.vibrate(25); } catch {}
+        showDeleteCommentConfirmBar(row.dataset.cid, Number(row.dataset.ridx), isFallback);
+      }, 450);
+    };
+    box.ontouchmove = e => {
+      if (!cTimer || !e.touches[0]) return;
+      if (Math.abs(e.touches[0].clientX - csx) > 8 || Math.abs(e.touches[0].clientY - csy) > 8) clearC();
+    };
+    box.ontouchend = clearC;
+    box.ontouchcancel = clearC;
+    box.onmousedown = e => {
+      const row = e.target.closest('.s4-comm-row');
+      if (!row || row.dataset.candel !== '1') return;
+      cTimer = setTimeout(() => {
+        showDeleteCommentConfirmBar(row.dataset.cid, Number(row.dataset.ridx), isFallback);
+      }, 480);
+    };
+    box.onmouseup = clearC;
+    box.onmouseleave = clearC;
+  }
+
+  function showDeleteCommentConfirmBar(cid, rIdx, isFallback) {
+    _pendingDelComment = { cid, rIdx, isFallback };
+    const bar = document.getElementById('s4-comm-del-bar');
+    if (!bar) return;
+    bar.style.display = 'flex';
+    bar.innerHTML = `
+      <span style="font-size:12px;font-weight:800;color:#fca5a5;">🗑️ ${rIdx >= 0 ? 'Reply' : 'Comment'} delete karein?</span>
+      <div style="display:flex;gap:6px;">
+        <button class="follow-btn" style="padding:4px 10px;background:#230c4a;" onclick="document.getElementById('s4-comm-del-bar').style.display='none'">Cancel</button>
+        <button class="follow-btn" style="padding:4px 10px;background:#ef4444;border-color:#fca5a5;" onclick="confirmDeletePostCommentS4()">Delete</button>
+      </div>`;
+  }
+
+  window.confirmDeletePostCommentS4 = async function () {
+    const p = _activeCommPostObj;
+    const tgt = _pendingDelComment;
+    const bar = document.getElementById('s4-comm-del-bar');
+    if (bar) bar.style.display = 'none';
+    if (!p || !tgt) return;
+    _pendingDelComment = null;
+
+    if (!p.docId) {
+      if (Array.isArray(p.commentList)) {
+        if (tgt.rIdx >= 0) {
+          const c = p.commentList.find(x => (x.cid || x.id) === tgt.cid);
+          if (c && Array.isArray(c.replies)) c.replies.splice(tgt.rIdx, 1);
+        } else {
+          p.commentList = p.commentList.filter(x => (x.cid || x.id) !== tgt.cid);
+          p.comments = Math.max(0, (p.comments || 1) - 1);
+        }
+      }
+      renderProCommentsS4(p.commentList || [], p, true);
+      showToast('🗑️ Comment deleted!');
+      return;
+    }
+
+    try {
+      if (tgt.rIdx >= 0) {
+        if (!tgt.isFallback && !_commFallbackMap[p.docId]) {
+          const cRef = doc(db, 'posts', p.docId, 'comments', tgt.cid);
+          const cSnap = await getDoc(cRef).catch(() => null);
+          if (cSnap && cSnap.exists()) {
+            const reps = Array.isArray(cSnap.data().replies) ? [...cSnap.data().replies] : [];
+            reps.splice(tgt.rIdx, 1);
+            await updateDoc(cRef, { replies: reps });
+            showToast('🗑️ Reply deleted!');
+            return;
+          }
+        }
+        const pSnap = await getDoc(doc(db, 'posts', p.docId)).catch(() => null);
+        if (pSnap && pSnap.exists()) {
+          const list = Array.isArray(pSnap.data().commentList) ? [...pSnap.data().commentList] : [];
+          const c = list.find(x => (x.cid || x.id) === tgt.cid);
+          if (c && Array.isArray(c.replies)) {
+            c.replies.splice(tgt.rIdx, 1);
+            await updateDoc(doc(db, 'posts', p.docId), { commentList: list });
+          }
+        }
+        showToast('🗑️ Reply deleted!');
+      } else {
+        if (!tgt.isFallback && !_commFallbackMap[p.docId]) {
+          await deleteDoc(doc(db, 'posts', p.docId, 'comments', tgt.cid)).catch(() => {});
+        }
+        const pSnap = await getDoc(doc(db, 'posts', p.docId)).catch(() => null);
+        if (pSnap && pSnap.exists()) {
+          const pd = pSnap.data();
+          const newList = Array.isArray(pd.commentList)
+            ? pd.commentList.filter(x => (x.cid || x.id) !== tgt.cid)
+            : [];
+          const newCnt = Math.max(0, Number(pd.comments || 1) - 1);
+          await updateDoc(doc(db, 'posts', p.docId), { commentList: newList, comments: newCnt }).catch(() => {});
+          p.comments = newCnt;
+          const fpc = document.getElementById('fpc-' + p.id);
+          if (fpc) fpc.textContent = newCnt;
+        }
+        showToast('🗑️ Comment deleted!');
+      }
+    } catch {
+      showToast('⚠️ Comment delete karne mein error aaya');
+    }
+  };
+
+  let _s4CommUnsub = null;
+  window.openCloudPostComments = function (docId) {
+    const p = findPostAnyS4(docId);
+    if (!p) { showToast('⚠️ Post nahi mila'); return; }
+    _activeCommPostObj = p;
+    _proReplyTarget = null;
+    if (_s4CommUnsub) { try { _s4CommUnsub(); } catch {} _s4CommUnsub = null; }
+
+    document.getElementById('modal-backdrop').style.zIndex = '95';
+    document.getElementById('modal-content').innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <span style="font-size:15px;font-weight:800;">💬 Comments</span>
+        <button class="icon-btn" onclick="closeProComments()">✕</button>
+      </div>
+      <div id="s4-comm-del-bar" style="display:none;justify-content:space-between;align-items:center;background:rgba(127,29,29,0.55);border:1px solid #ef4444;padding:7px 10px;border-radius:12px;margin-bottom:8px;"></div>
+      <div id="pro-comm-list" style="max-height:250px;overflow-y:auto;margin-bottom:8px;">Loading...</div>
+      <div id="pro-reply-bar" style="display:none;background:#230c4a;padding:5px 10px;border-radius:10px;font-size:11px;color:#fde047;margin-bottom:6px;justify-content:space-between;"></div>
+      <div class="live-input-row">
+        <input class="live-input" id="pro-comm-inp" placeholder="Write a comment..." onkeydown="if(event.key==='Enter') submitProComment('${esc(p.docId || p.id)}','${esc(p.uid || '')}')" />
+        <button class="send-gift-btn" onclick="submitProComment('${esc(p.docId || p.id)}','${esc(p.uid || '')}')">Send</button>
+      </div>`;
+    document.getElementById('modal-backdrop').classList.add('active');
+
+    if (!p.docId) {
+      renderProCommentsS4(Array.isArray(p.commentList) ? p.commentList : [], p, true);
+      return;
+    }
+
+    const attachFallback = () => {
+      _commFallbackMap[p.docId] = true;
+      if (_s4CommUnsub) { try { _s4CommUnsub(); } catch {} }
+      _s4CommUnsub = onSnapshot(doc(db, 'posts', p.docId), snap => {
+        const d = snap.exists() ? snap.data() : {};
+        const list = Array.isArray(d.commentList) ? [...d.commentList] : [];
+        list.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+        renderProCommentsS4(list, p, true);
+      }, () => renderProCommentsS4([], p, true));
+    };
+
+    if (_commFallbackMap[p.docId]) { attachFallback(); return; }
+    let resolved = false;
+    setTimeout(() => { if (!resolved && document.getElementById('pro-comm-list')?.textContent === 'Loading...') attachFallback(); }, 3500);
+
+    _s4CommUnsub = onSnapshot(collection(db, 'posts', p.docId, 'comments'), snap => {
+      resolved = true;
+      const rows = [];
+      snap.forEach(d => rows.push({ cid: d.id, ...d.data() }));
+      const postInline = Array.isArray(p.commentList) ? p.commentList : [];
+      const merged = rows.length ? rows : postInline;
+      merged.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+      renderProCommentsS4(merged, p, !rows.length && !!postInline.length);
+    }, () => { resolved = true; attachFallback(); });
+  };
+
+  window.closeProComments = function () {
+    if (_s4CommUnsub) { try { _s4CommUnsub(); } catch {} _s4CommUnsub = null; }
+    _proReplyTarget = null;
+    _pendingDelComment = null;
+    closeModal();
+  };
+
+  /* ---------- 6. REFER & EARN (SIRF 100 COINS) + DIAMOND PRICE SIRF WITHDRAW PAR ---------- */
+  window.openReferModal = function () {
+    const refCode = 'TN-' + (state.profile.handle.replace('@', '').slice(0, 6).toUpperCase() || 'NOVA100');
+    document.getElementById('modal-content').innerHTML = `
+      <div style="text-align:center; margin-bottom:12px;">
+        <div style="font-size:34px;">👑</div>
+        <div style="font-size:17px; font-weight:900; color:var(--gold);">Refer & Earn Coins</div>
+        <div style="font-size:12.5px; color:#d8b4fe; margin-top:4px;">Har referral par aapko <b style="color:var(--gold);">+100 Coins</b> milenge!</div>
+      </div>
+      <div class="card-box" style="display:flex; justify-content:space-between; align-items:center; padding:10px 12px;">
+        <div><div style="font-size:10.5px; color:#c4b5fd;">Your Referral Code</div><div style="font-size:16px; font-weight:900; color:var(--gold); letter-spacing:1px;">${esc(refCode)}</div></div>
+        <button class="follow-btn" onclick="copyText('${esc(refCode)}', '📋 Referral Code Copied!')">Copy Code</button>
+      </div>
+      <div style="font-size:12px; color:#e9d5ff; margin-bottom:10px; text-align:center;">Total Referrals: <b style="color:#4ade80;">${state.referralsCount || 0}</b> • Earned: <b style="color:var(--gold);">🪙 ${(state.referralsCount || 0) * 100}</b></div>
+      <div class="share-grid" style="grid-template-columns:repeat(3,1fr);">
+        <div class="share-item" onclick="claimReferReward('WhatsApp')"><div class="share-icon-box" style="background:#25D366;"><svg width="24" height="24" viewBox="0 0 24 24" fill="#fff"><path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91C21.95 6.45 17.5 2 12.04 2zm5.79 14.12c-.24.68-1.41 1.3-1.95 1.38-.52.08-1.18.11-1.91-.12-.44-.14-1.01-.33-1.74-.64-3.06-1.32-5.06-4.41-5.21-4.61-.15-.2-1.24-1.65-1.24-3.15s.78-2.24 1.06-2.54c.28-.3.61-.38.81-.38h.59c.19 0 .44-.07.69.52.24.59.84 2.04.91 2.19.08.15.13.33.03.53-.1.2-.15.33-.3.5-.15.18-.32.4-.46.54-.15.15-.31.32-.13.63.18.3.79 1.3 1.7 2.11 1.17 1.04 2.15 1.37 2.46 1.52.3.15.48.13.66-.08.18-.2.76-.88.96-1.18.2-.3.4-.25.68-.15.28.1 1.76.83 2.06.98.3.15.5.23.58.35.08.13.08.73-.16 1.41z"/></svg></div><span class="share-label">WhatsApp</span></div>
+        <div class="share-item" onclick="claimReferReward('Facebook')"><div class="share-icon-box" style="background:#1877F2;"><svg width="24" height="24" viewBox="0 0 24 24" fill="#fff"><path d="M15.12 5.32H17V2.14A26.11 26.11 0 0 0 14.26 2c-2.72 0-4.58 1.66-4.58 4.7v2.62H6.61v3.56h3.07V22h3.68v-9.12h3.06l.46-3.56h-3.52V7.05c0-1.05.28-1.73 1.76-1.73z"/></svg></div><span class="share-label">Facebook</span></div>
+        <div class="share-item" onclick="claimReferReward('Link')"><div class="share-icon-box" style="background:#7e22ce;"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg></div><span class="share-label">Copy Link</span></div>
+      </div>
+      <button class="gold-btn" onclick="claimReferReward('Invite')">🎁 Share & Claim +100 Referral Coins</button>`;
+    document.getElementById('modal-backdrop').classList.add('active');
+  };
+
+  // Wallet mein pehle se Diamond ka ₹ price chhupayein (sirf Withdraw area mein dikhega)
+  (function hideEarlyDiamondPrice() {
+    const wInr = document.getElementById('wallet-inr-val');
+    if (wInr) {
+      wInr.style.display = 'none';
+      const lbl = wInr.previousElementSibling?.previousElementSibling;
+      if (lbl && lbl.textContent.includes('Earned Diamonds')) lbl.textContent = 'Earned Diamonds';
+    }
+    const convCard = document.getElementById('convert-coins-inp')?.closest('.card-box');
+    if (convCard) {
+      const desc = convCard.querySelector('div[style*="color:#d8b4fe"]');
+      if (desc) desc.innerHTML = '100 Coins ke <b>2 Diamonds</b> milte hain.';
+    }
+    const refSub = document.querySelector('#screen-home .refer-sub');
+    if (refSub) refSub.textContent = 'Invite Friends & Get +100 Coins';
+  })();
+
+  window.updateConvertPreview = function () {
+    const c = parseInt(document.getElementById('convert-coins-inp')?.value || '0', 10);
+    const sets = Math.floor(Math.max(0, c) / 100), d = sets * 2;
+    const txt = document.getElementById('convert-preview-txt');
+    if (txt) txt.textContent = `${sets * 100} Coins = ${d} Diamonds`;
+  };
+  window.updateConvertPreview();
+
+  const _origConvertFn = window.convertCoinsToDiamonds;
+  window.convertCoinsToDiamonds = function () {
+    const inp = parseInt(document.getElementById('convert-coins-inp')?.value || '0', 10);
+    if (isNaN(inp) || inp < 100) { showToast('⚠️ Kam se kam 100 Coins daalein (100 🪙 = 2 💎)'); return; }
+    const sets = Math.floor(inp / 100);
+    const diamondsToAdd = sets * 2;
+    const coinsNeeded = sets * 100;
+    if (state.coins < coinsNeeded) { showToast('⚠️ Itne Coins wallet mein nahi hain!'); return; }
+    state.coins -= coinsNeeded;
+    state.diamonds += diamondsToAdd;
+    updateAllCoinsUI();
+    if (window.saveUserWalletToCloud) window.saveUserWalletToCloud();
+    showToast(`💎 ${coinsNeeded} Coins → +${diamondsToAdd} Diamonds!`);
+  };
+
+  /* ---------- REALTIME MESSAGES LISTENER FOR LONG-PRESS DELETE & CLEAR ---------- */
+  onAuthStateChanged(auth, user => {
+    _s4ChatUnsubs.forEach(fn => { try { fn(); } catch {} });
+    _s4ChatUnsubs = [];
+    _s4SentDocs = [];
+    _s4RecvDocs = [];
+    if (!user) return;
+
+    loadChatDeletePrefs(user.uid);
+    getDoc(doc(db, 'users', user.uid)).then(snap => {
+      if (snap && snap.exists()) {
+        const d = snap.data();
+        if (d.chatClearedMap) _chatClearedMap = { ...d.chatClearedMap, ..._chatClearedMap };
+        if (Array.isArray(d.chatHiddenKeys)) d.chatHiddenKeys.forEach(k => _chatHiddenKeys.add(k));
+        if (document.getElementById('overlay-dm-chat')?.classList.contains('active')) window.renderChatModal();
+        if (document.getElementById('screen-inbox')?.classList.contains('active')) window.renderDMUsers();
+      }
+    }).catch(() => {});
+
+    _s4ChatUnsubs.push(onSnapshot(query(collection(db, 'messages'), where('fromUid', '==', user.uid)), snap => {
+      _s4SentDocs = [];
+      snap.forEach(d => _s4SentDocs.push({ docId: d.id, ...d.data() }));
+      if (document.getElementById('overlay-dm-chat')?.classList.contains('active') && !_chatSelectMode) window.renderChatModal();
+      if (document.getElementById('screen-inbox')?.classList.contains('active')) window.renderDMUsers();
+    }));
+
+    _s4ChatUnsubs.push(onSnapshot(query(collection(db, 'messages'), where('toUid', '==', user.uid)), snap => {
+      _s4RecvDocs = [];
+      snap.forEach(d => _s4RecvDocs.push({ docId: d.id, ...d.data() }));
+      if (document.getElementById('overlay-dm-chat')?.classList.contains('active') && !_chatSelectMode) window.renderChatModal();
+      if (document.getElementById('screen-inbox')?.classList.contains('active')) window.renderDMUsers();
+    }));
+  });
+})();
