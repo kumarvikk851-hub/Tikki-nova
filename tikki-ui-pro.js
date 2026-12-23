@@ -5529,3 +5529,361 @@ window.renderNotifications = function () {
     }));
   });
 })();
+/* ================= STEP 5: BACKGROUND REEL UPLOAD WITH LIVE % PROGRESS & 6 QUALITY OPTIONS ================= */
+(() => {
+  const QUALITY_PRESETS = [
+    { key: '144p',  label: '144p – Very Low Quality', dim: 256,  q: 'q_auto:low',  bps: 220000 },
+    { key: '240p',  label: '240p – Low Quality',      dim: 426,  q: 'q_auto:low',  bps: 420000 },
+    { key: '360p',  label: '360p – Normal Quality',   dim: 640,  q: 'q_auto:eco',  bps: 750000 },
+    { key: '480p',  label: '480p – SD Quality',       dim: 854,  q: 'q_auto:good', bps: 1200000 },
+    { key: '720p',  label: '720p – HD Quality',       dim: 1280, q: 'q_auto:good', bps: 2400000 },
+    { key: '1080p', label: '1080p – Full HD Quality', dim: 1920, q: 'q_auto:best', bps: 4500000 }
+  ];
+
+  let _selectedQualityKey = localStorage.getItem('tn_upload_quality') || '720p';
+
+  function getQualityObj(key) {
+    return QUALITY_PRESETS.find(x => x.key === key) || QUALITY_PRESETS[4];
+  }
+
+  function showUploadProgressPill(thumbUrl, isVideo, qualityKey) {
+    const shell = document.querySelector('.app-shell') || document.body;
+    let pill = document.getElementById('tn-bg-upload-pill');
+    if (pill) pill.remove();
+
+    pill = document.createElement('div');
+    pill.id = 'tn-bg-upload-pill';
+    pill.style.cssText = 'position:absolute;top:58px;left:12px;right:12px;z-index:92;background:rgba(15,5,32,0.94);border:1.5px solid #facc15;border-radius:16px;padding:8px 10px;display:flex;align-items:center;gap:10px;box-shadow:0 8px 24px rgba(0,0,0,0.72);backdrop-filter:blur(8px);pointer-events:none;';
+
+    const thumbHtml = thumbUrl
+      ? (isVideo
+          ? `<video src="${thumbUrl}#t=0.1" muted playsinline preload="metadata" style="width:36px;height:46px;object-fit:cover;border-radius:8px;border:1px solid rgba(255,255,255,0.28);flex-shrink:0;"></video>`
+          : `<img src="${thumbUrl}" style="width:36px;height:46px;object-fit:cover;border-radius:8px;border:1px solid rgba(255,255,255,0.28);flex-shrink:0;" />`)
+      : `<div style="width:36px;height:46px;border-radius:8px;background:linear-gradient(135deg,#9333ea,#ec4899);display:flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0;">${isVideo ? '🎬' : '📸'}</div>`;
+
+    pill.innerHTML = `
+      ${thumbHtml}
+      <div style="flex:1;min-width:0;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+          <span id="tn-up-status-txt" style="font-size:12px;font-weight:800;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">⏳ Uploading (${esc(qualityKey)})...</span>
+          <span id="tn-up-pct-txt" style="font-size:12.5px;font-weight:900;color:#facc15;margin-left:8px;">0%</span>
+        </div>
+        <div style="height:6px;border-radius:6px;background:rgba(255,255,255,0.16);overflow:hidden;">
+          <div id="tn-up-bar-fill" style="width:0%;height:100%;border-radius:6px;background:linear-gradient(90deg,#facc15,#ec4899,#a855f7);transition:width 0.2s ease;"></div>
+        </div>
+      </div>`;
+    shell.appendChild(pill);
+  }
+
+  function updateUploadProgressPill(pct, statusText, isDone, isError) {
+    const pTxt = document.getElementById('tn-up-pct-txt');
+    const sTxt = document.getElementById('tn-up-status-txt');
+    const fill = document.getElementById('tn-up-bar-fill');
+    const pill = document.getElementById('tn-bg-upload-pill');
+    const safePct = Math.max(0, Math.min(100, Math.round(pct)));
+    if (pTxt) {
+      pTxt.textContent = isError ? 'Failed' : `${safePct}%`;
+      pTxt.style.color = isError ? '#fca5a5' : (isDone ? '#4ade80' : '#facc15');
+    }
+    if (sTxt && statusText) sTxt.textContent = statusText;
+    if (fill) {
+      fill.style.width = safePct + '%';
+      if (isError) fill.style.background = '#ef4444';
+      else if (isDone) fill.style.background = '#22c55e';
+    }
+    if (pill && (isDone || isError)) {
+      setTimeout(() => { try { pill.remove(); } catch {} }, isDone ? 2400 : 3500);
+    }
+  }
+
+  function uploadMediaWithProgressXHR(fileOrBlob, onProgress) {
+    return new Promise((resolve, reject) => {
+      const fd = new FormData();
+      fd.append('file', fileOrBlob);
+      fd.append('upload_preset', CLD_PRESET);
+
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `https://api.cloudinary.com/v1_1/${CLD_CLOUD}/auto/upload`, true);
+      xhr.upload.onprogress = e => {
+        if (e.lengthComputable && e.total > 0 && typeof onProgress === 'function') {
+          onProgress(Math.round((e.loaded / e.total) * 100));
+        }
+      };
+      xhr.onload = () => {
+        try {
+          const data = JSON.parse(xhr.responseText || '{}');
+          if (xhr.status >= 200 && xhr.status < 300 && data.secure_url) {
+            resolve(data.secure_url);
+          } else {
+            reject(new Error((data.error && data.error.message) || 'Upload failed'));
+          }
+        } catch {
+          reject(new Error('Invalid server response'));
+        }
+      };
+      xhr.onerror = () => reject(new Error('Network error during upload'));
+      xhr.send(fd);
+    });
+  }
+
+  function buildCloudinaryQualityUrl(rawUrl, qualityObj, isVideo) {
+    if (!rawUrl || !rawUrl.includes('/upload/')) return rawUrl;
+    const tf = isVideo
+      ? `w_${qualityObj.dim},h_${qualityObj.dim},c_limit,${qualityObj.q},vc_auto,f_mp4`
+      : `w_${qualityObj.dim},h_${qualityObj.dim},c_limit,${qualityObj.q},f_auto`;
+    return rawUrl.replace('/upload/', `/upload/${tf}/`);
+  }
+
+  async function renderCompositePhotoByQuality(snapshotEd, drawDataUrl, stageW, qualityObj) {
+    const W = qualityObj.key === '144p' ? 144
+      : qualityObj.key === '240p' ? 240
+      : qualityObj.key === '360p' ? 360
+      : qualityObj.key === '480p' ? 480
+      : qualityObj.key === '1080p' ? 1080 : 720;
+    const H = Math.round((W * 16) / 9);
+    const c = document.createElement('canvas');
+    c.width = W; c.height = H;
+    const ctx = c.getContext('2d');
+    const grad = ctx.createLinearGradient(0, 0, W, H);
+    grad.addColorStop(0, '#3b0764'); grad.addColorStop(0.5, '#831843'); grad.addColorStop(1, '#1e0536');
+    ctx.fillStyle = grad; ctx.fillRect(0, 0, W, H);
+
+    if (snapshotEd.mediaType === 'image' && snapshotEd.mediaUrl) {
+      await new Promise(res => {
+        const img = new Image(); img.crossOrigin = 'anonymous';
+        img.onload = () => {
+          ctx.save(); ctx.filter = snapshotEd.filter || 'none';
+          const r = Math.max(W / img.width, H / img.height) * (snapshotEd.mediaScale || 1);
+          const dw = img.width * r, dh = img.height * r;
+          ctx.drawImage(img, (W - dw) / 2, (H - dh) / 2, dw, dh);
+          ctx.restore(); res();
+        };
+        img.onerror = () => res();
+        img.src = snapshotEd.mediaUrl;
+      });
+    }
+    if (drawDataUrl) {
+      await new Promise(res => {
+        const dImg = new Image();
+        dImg.onload = () => { ctx.drawImage(dImg, 0, 0, W, H); res(); };
+        dImg.onerror = () => res();
+        dImg.src = drawDataUrl;
+      });
+    }
+    const ratio = W / (stageW || 380);
+    (snapshotEd.items || []).forEach(it => {
+      ctx.save();
+      ctx.translate((it.x / 100) * W, (it.y / 100) * H);
+      ctx.scale((it.scale || 1) * ratio, (it.scale || 1) * ratio);
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      if (it.kind === 'emoji') { ctx.font = '50px sans-serif'; ctx.fillText(it.value, 0, 0); }
+      else { ctx.font = '900 21px sans-serif'; ctx.shadowColor = 'rgba(0,0,0,0.85)'; ctx.shadowBlur = 8; ctx.fillStyle = it.color || '#ffffff'; ctx.fillText(it.value, 0, 0); }
+      ctx.restore();
+    });
+    const jpgQ = qualityObj.key === '144p' || qualityObj.key === '240p' ? 0.72 : (qualityObj.key === '1080p' ? 0.93 : 0.85);
+    return await new Promise(res => c.toBlob(b => res(b), 'image/jpeg', jpgQ));
+  }
+
+  function playVisibleReelImmediately() {
+    setTimeout(() => {
+      const feed = document.getElementById('reels-snap-feed');
+      if (feed) {
+        const idx = Math.round(feed.scrollTop / (feed.clientHeight || 1));
+        const slides = feed.querySelectorAll('.full-post-slide');
+        slides.forEach((sl, i) => {
+          const v = sl.querySelector('video');
+          if (!v) return;
+          if (i === idx) {
+            v.muted = false;
+            v.play().catch(() => { v.muted = true; v.play().catch(() => {}); });
+          } else {
+            v.pause();
+          }
+        });
+      }
+    }, 90);
+  }
+
+  // Smooth preloading for current + next reel on swipe
+  const _origRenderReelsS5 = window.renderCloudHomeAndReels;
+  window.renderCloudHomeAndReels = function () {
+    const r = _origRenderReelsS5 ? _origRenderReelsS5() : undefined;
+    const feed = document.getElementById('reels-snap-feed');
+    if (feed) {
+      feed.querySelectorAll('video').forEach((v, idx) => {
+        v.setAttribute('playsinline', '');
+        v.setAttribute('preload', idx < 2 ? 'auto' : 'metadata');
+      });
+    }
+    return r;
+  };
+
+  window.setSelectedUploadQualityS5 = function (qKey) {
+    _selectedQualityKey = qKey;
+    try { localStorage.setItem('tn_upload_quality', qKey); } catch {}
+  };
+
+  // New Post Page with 6 Video Upload Quality Options
+  window.openReelCaptionPage = function () {
+    const ed = getEd('reel');
+    if (ed.recording) { showToast('⚠️ Pehle REC stop karein!'); return; }
+    if (!ed.mediaUrl && !ed.items.length && !ed.drawStrokes.length) {
+      showToast('⚠️ Pehle Photo, Video, Text, Sticker ya Draw add karein!'); return;
+    }
+
+    const ov = ensureOverlay('overlay-reel-caption', 52);
+    const preview = ed.mediaType === 'video' && ed.mediaUrl
+      ? `<video src="${ed.mediaUrl}" muted loop autoplay playsinline style="width:110px;height:150px;object-fit:cover;border-radius:14px;border:1.5px solid var(--gold);filter:${ed.filter || 'none'};"></video>`
+      : (ed.mediaUrl
+          ? `<img src="${ed.mediaUrl}" style="width:110px;height:150px;object-fit:cover;border-radius:14px;border:1.5px solid var(--gold);filter:${ed.filter || 'none'};" />`
+          : `<div style="width:110px;height:150px;border-radius:14px;border:1.5px solid var(--gold);background:linear-gradient(145deg,#3b0764,#831843);display:flex;align-items:center;justify-content:center;font-size:40px;">✨</div>`);
+
+    const qualityOptionsHtml = QUALITY_PRESETS.map((q, i) =>
+      `<option value="${q.key}" ${_selectedQualityKey === q.key ? 'selected' : ''}>${i + 1}. ${q.label}</option>`
+    ).join('');
+
+    ov.innerHTML = `
+      <div class="top-header">
+        <div class="brand-row">
+          <button class="icon-btn" onclick="document.getElementById('overlay-reel-caption')?.classList.remove('active')">←</button>
+          <div class="brand-title"><span>New</span> <span class="nova">Post</span></div>
+        </div>
+      </div>
+      <div class="section-pad" style="flex:1;overflow-y:auto;">
+        <div class="card-box" style="display:flex;gap:12px;align-items:flex-start;">
+          ${preview}
+          <div style="flex:1;">
+            <div style="font-size:12px;font-weight:800;color:var(--gold);margin-bottom:6px;">📝 Write Caption</div>
+            <textarea class="input-field" id="reel-final-caption" rows="5" style="margin-bottom:0;" placeholder="Apna caption aur #hashtags likhein...">${esc(ed.caption || '')}</textarea>
+          </div>
+        </div>
+
+        <div class="card-box">
+          <div style="font-size:12px;font-weight:800;color:var(--gold);margin-bottom:6px;">🎞️ Video Upload Quality</div>
+          <select class="input-field" id="reel-upload-quality-sel" style="margin-bottom:6px;font-weight:700;" onchange="window.setSelectedUploadQualityS5(this.value)">
+            ${qualityOptionsHtml}
+          </select>
+          <div style="font-size:11px;color:#c4b5fd;">⚡ Fast upload + smooth playback ke liye quality chunein (720p HD recommended)</div>
+        </div>
+
+        <div class="card-box" style="font-size:12px;color:#d8b4fe;">🎵 <b>Music:</b> ${esc(ed.music)}</div>
+        <button class="gold-btn" id="reel-final-post-btn" style="font-size:15px;padding:14px;" onclick="window.confirmFinalReelPost()">🚀 Post Now</button>
+      </div>`;
+    ov.classList.add('active');
+  };
+
+  window.confirmFinalReelPost = async function () {
+    const u = auth.currentUser;
+    if (!u) { showToast('⚠️ Pehle Login karein!'); return; }
+
+    const ed = getEd('reel');
+    if (ed.recording) { showToast('⚠️ Pehle REC stop karein!'); return; }
+
+    const qSel = document.getElementById('reel-upload-quality-sel');
+    if (qSel && qSel.value) window.setSelectedUploadQualityS5(qSel.value);
+    const qualityObj = getQualityObj(_selectedQualityKey);
+
+    const captionVal = (document.getElementById('reel-final-caption')?.value || '').trim();
+    const ovEditor = document.getElementById('overlay-video-studio');
+    const stageW = ovEditor?.querySelector('.ed-stage')?.clientWidth || 380;
+    const drawCanvas = ovEditor?.querySelector('.ed-draw-canvas');
+    const drawDataUrl = (drawCanvas && ed.drawStrokes.length) ? drawCanvas.toDataURL('image/png') : '';
+
+    // Snapshot editor state before closing so background upload has everything
+    const snap = {
+      mediaUrl: ed.mediaUrl || '',
+      mediaType: ed.mediaType || '',
+      filter: ed.filter || 'none',
+      music: ed.music || 'Original Sound - Tikki Nova',
+      mediaScale: ed.mediaScale || 1,
+      trimStart: ed.trimStart || 0,
+      trimEnd: ed.trimEnd || 0,
+      items: ed.items ? ed.items.map(x => ({ ...x })) : [],
+      drawCount: ed.drawStrokes ? ed.drawStrokes.length : 0,
+      caption: captionVal
+    };
+
+    if (!snap.mediaUrl && !snap.items.length && !snap.drawCount && !snap.caption) {
+      showToast('⚠️ Pehle Photo, Video, Text, Sticker ya Draw add karein!');
+      return;
+    }
+
+    const isVid = snap.mediaType === 'video' && !!snap.mediaUrl;
+
+    // 1. Turant Reels page par jayein aur doosri Reels chalne dein
+    document.getElementById('overlay-reel-caption')?.classList.remove('active');
+    window.edClose('reel');
+    switchTab('reels');
+    playVisibleReelImmediately();
+
+    // 2. Reels ke upar Thumbnail + Live % Progress Bar dikhayein
+    showUploadProgressPill(snap.mediaUrl, isVid, qualityObj.key);
+    updateUploadProgressPill(5, `⏳ Preparing (${qualityObj.key})...`);
+
+    // 3. Background mein Upload + Progress % chalayein
+    try {
+      let fileBlob = null;
+      if (isVid) {
+        fileBlob = await (await fetch(snap.mediaUrl)).blob();
+      } else {
+        fileBlob = await renderCompositePhotoByQuality(snap, drawDataUrl, stageW, qualityObj);
+      }
+
+      const rawUrl = await uploadMediaWithProgressXHR(fileBlob, pct => {
+        // 5% se 90% tak real upload progress
+        const scaled = Math.max(5, Math.min(90, Math.round(5 + pct * 0.85)));
+        updateUploadProgressPill(scaled, `⬆️ Uploading (${qualityObj.key})...`);
+      });
+
+      updateUploadProgressPill(94, `⚡ Optimizing ${qualityObj.key}...`);
+
+      let finalUrl = buildCloudinaryQualityUrl(rawUrl, qualityObj, isVid);
+      if (finalUrl !== rawUrl) {
+        try {
+          const check = await fetch(finalUrl, { method: 'HEAD' });
+          if (!check.ok) finalUrl = rawUrl;
+        } catch {
+          finalUrl = rawUrl;
+        }
+      }
+
+      updateUploadProgressPill(98, '💾 Saving Post...');
+
+      const overlaysData = isVid ? {
+        items: snap.items,
+        drawDataUrl,
+        mediaScale: snap.mediaScale,
+        trimStart: snap.trimStart,
+        trimEnd: snap.trimEnd
+      } : null;
+
+      const now = Date.now();
+      const cap = snap.caption || (snap.items.find(x => x.kind === 'text')?.value) || '#TikkiNova';
+
+      await addDoc(collection(db, 'posts'), {
+        id: now,
+        uid: u.uid,
+        authorName: state.profile.name,
+        authorHandle: state.profile.handle,
+        authorDp: state.profile.dpUrl || '',
+        type: isVid ? 'video' : 'photo',
+        quality: qualityObj.key,
+        caption: cap,
+        mediaUrl: finalUrl,
+        rawMediaUrl: rawUrl,
+        filter: isVid ? snap.filter : 'none',
+        music: snap.music,
+        overlays: overlaysData,
+        emoji: isVid ? '🎬' : '📸',
+        likes: 0, likedBy: [], comments: 0, shares: 0, saves: 0, views: 1,
+        createdAt: now
+      });
+
+      updateUploadProgressPill(100, `✅ Posted (${qualityObj.key})!`, true, false);
+      showToast(`🎉 Post Published (${qualityObj.key})!`);
+    } catch (err) {
+      updateUploadProgressPill(100, '❌ Upload failed', false, true);
+      showToast('⚠️ Upload Error: ' + (err.message || err));
+    }
+  };
+})();
