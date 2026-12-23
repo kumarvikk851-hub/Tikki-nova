@@ -1,3 +1,4 @@
+
 module.exports = async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
@@ -43,7 +44,7 @@ module.exports = async function handler(req, res) {
     }
 
     if (!amount || !coins) {
-      return res.status(400).json({ error: 'Invalid coin pack amount' });
+      return res.status(400).json({ error: 'Invalid coin pack' });
     }
 
     const keyId = process.env.RAZORPAY_KEY_ID;
