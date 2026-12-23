@@ -22,11 +22,21 @@ const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
 
+const LIVE_BEAUTY_FILTERS = [
+  { name: '✨ Normal', val: 'none' },
+  { name: '🤍 Fair (Gora)', val: 'brightness(1.16) contrast(0.95) saturate(1.06)' },
+  { name: '✨ Face Glow', val: 'brightness(1.14) saturate(1.22) contrast(1.02)' },
+  { name: '💎 Chamak', val: 'brightness(1.22) contrast(1.06) saturate(1.15)' },
+  { name: '🌸 Soft Rose', val: 'brightness(1.12) saturate(1.28) hue-rotate(-6deg)' },
+  { name: '🌟 Golden', val: 'brightness(1.1) sepia(0.18) saturate(1.35) contrast(1.04)' }
+];
+
 let setupStream = null;
 let setupCamOn = true;
 let setupMicOn = true;
 let setupFacing = 'user';
 let setupCoverDataUrl = '';
+let setupBeautyFilter = 'none';
 
 let agoraClient = null;
 let agoraAudioTrack = null;
@@ -35,9 +45,11 @@ let liveHostUid = null;
 let liveRoomUnsub = null;
 let liveChatUnsub = null;
 let liveDurationTimer = null;
+let liveHeartbeatTimer = null;
 let liveStartedAt = 0;
 let liveIsCamOn = true;
 let liveIsMicOn = true;
+let liveBeautyFilter = 'none';
 let liveReplyTo = null;
 let _activeLiveRooms = [];
 let _publicProfilesMap = {};
@@ -99,7 +111,7 @@ async function fetchAgoraToken(channelName, uid, role) {
   return d;
 }
 
-/* ================= 1. LIVE SETUP SCREEN ================= */
+/* ================= 1. LIVE SETUP SCREEN (WITH BEAUTY FILTERS) ================= */
 function ensureLiveSetupOverlay() {
   let ov = document.getElementById('overlay-live-setup');
   if (ov) return ov;
@@ -107,6 +119,9 @@ function ensureLiveSetupOverlay() {
   ov.id = 'overlay-live-setup';
   ov.className = 'overlay-screen';
   ov.style.zIndex = '55';
+  const beautyChips = LIVE_BEAUTY_FILTERS.map((f, idx) =>
+    `<button class="t-chip ${idx === 0 ? 'active' : ''}" onclick="setSetupBeautyFilter(this,'${f.val}')">${f.name}</button>`
+  ).join('');
   ov.innerHTML = `
     <div style="position:relative;flex:1;display:flex;flex-direction:column;background:#090214;overflow:hidden;">
       <video id="live-setup-video" autoplay muted playsinline style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:1;"></video>
@@ -136,6 +151,8 @@ function ensureLiveSetupOverlay() {
           </div>
         </div>
 
+        <div class="tool-chips" id="setup-beauty-bar" style="margin-bottom:10px;">${beautyChips}</div>
+
         <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px;">
           <button class="t-chip active" id="setup-cam-btn" style="justify-content:center;" onclick="toggleSetupCamera()">📸 Cam On</button>
           <button class="t-chip active" style="justify-content:center;" onclick="flipSetupCamera()">🔄 Switch</button>
@@ -148,6 +165,16 @@ function ensureLiveSetupOverlay() {
   document.querySelector('.app-shell')?.appendChild(ov);
   return ov;
 }
+
+window.setSetupBeautyFilter = function (el, val) {
+  setupBeautyFilter = val || 'none';
+  if (el && el.parentElement) {
+    el.parentElement.querySelectorAll('.t-chip').forEach(c => c.classList.remove('active'));
+    el.classList.add('active');
+  }
+  const v = document.getElementById('live-setup-video');
+  if (v) v.style.filter = setupBeautyFilter;
+};
 
 async function startSetupCameraPreview() {
   const v = document.getElementById('live-setup-video');
@@ -163,6 +190,7 @@ async function startSetupCameraPreview() {
     if (v) {
       v.srcObject = setupStream;
       v.style.display = 'block';
+      v.style.filter = setupBeautyFilter || 'none';
       v.style.transform = setupFacing === 'user' ? 'scaleX(-1)' : 'none';
     }
     if (off) off.style.display = 'none';
@@ -176,8 +204,10 @@ async function startSetupCameraPreview() {
 window.openLiveSetup = function () {
   if (!auth.currentUser) { showToast('⚠️ Pehle Login karein!'); return; }
   document.querySelectorAll('video').forEach(v => { try { v.pause(); } catch {} });
-  setupCamOn = true; setupMicOn = true; setupFacing = 'user'; setupCoverDataUrl = '';
+  setupCamOn = true; setupMicOn = true; setupFacing = 'user'; setupCoverDataUrl = ''; setupBeautyFilter = 'none';
   const ov = ensureLiveSetupOverlay();
+  const sb = document.getElementById('setup-beauty-bar');
+  if (sb) sb.querySelectorAll('.t-chip').forEach((c, i) => c.classList.toggle('active', i === 0));
   const cBox = document.getElementById('live-setup-cover-box');
   if (cBox) cBox.style.backgroundImage = '';
   const ci = document.getElementById('live-setup-cover-icon'); if (ci) ci.style.display = 'block';
@@ -192,25 +222,21 @@ window.closeLiveSetup = function () {
   if (setupStream) { setupStream.getTracks().forEach(t => t.stop()); setupStream = null; }
   document.getElementById('overlay-live-setup')?.classList.remove('active');
 };
-
 window.toggleSetupCamera = function () {
   setupCamOn = !setupCamOn;
   const b = document.getElementById('setup-cam-btn');
   if (b) { b.textContent = setupCamOn ? '📸 Cam On' : '🚫 Cam Off'; b.classList.toggle('active', setupCamOn); }
   startSetupCameraPreview();
 };
-
 window.toggleSetupMic = function () {
   setupMicOn = !setupMicOn;
   const b = document.getElementById('setup-mic-btn');
   if (b) { b.textContent = setupMicOn ? '🎤 Mic On' : '🔇 Mic Off'; b.classList.toggle('active', setupMicOn); }
 };
-
 window.flipSetupCamera = function () {
   setupFacing = setupFacing === 'user' ? 'environment' : 'user';
   startSetupCameraPreview();
 };
-
 window.handleLiveCoverPick = function (e) {
   const f = e.target.files && e.target.files[0]; if (!f) return;
   const r = new FileReader();
@@ -228,10 +254,24 @@ window.confirmStartLive = async function () {
   const title = (document.getElementById('live-setup-title')?.value || '').trim() || 'Live on Tikki Nova! 🔴';
   const audience = document.getElementById('live-setup-audience')?.value || 'public';
   window.closeLiveSetup();
-  await startRealAgoraHostLive({ title, audience, coverUrl: setupCoverDataUrl, camOn: setupCamOn, micOn: setupMicOn, facing: setupFacing });
+  await startRealAgoraHostLive({
+    title, audience, coverUrl: setupCoverDataUrl,
+    camOn: setupCamOn, micOn: setupMicOn, facing: setupFacing, filter: setupBeautyFilter
+  });
 };
+/* ================= 2. LIVE SCREEN UI & BEAUTY FILTERS ================= */
+function updateHostButtonsVisibility(isHost) {
+  const show = isHost ? 'inline-flex' : 'none';
+  const topPk = document.getElementById('pk-open-btn');
+  const botPk = document.getElementById('btn-pk-battle');
+  const gstBtn = document.getElementById('btn-invite-guest');
+  const fltBtn = document.getElementById('btn-live-beauty');
+  if (topPk) topPk.style.display = isHost ? 'inline-block' : 'none';
+  if (botPk) botPk.style.display = show;
+  if (gstBtn) gstBtn.style.display = show;
+  if (fltBtn) fltBtn.style.display = show;
+}
 
-/* ================= 2. LIVE SCREEN UI UPGRADE ================= */
 function ensureLiveProHud() {
   const overlay = document.getElementById('overlay-live');
   const bg = overlay ? overlay.querySelector('.live-bg') : null;
@@ -271,7 +311,6 @@ function ensureLiveProHud() {
     }
   }
 
-  // Pinned Comment Banner
   const chatBox = document.getElementById('live-chat-box');
   if (chatBox && !document.getElementById('live-pinned-banner')) {
     const pin = document.createElement('div');
@@ -280,31 +319,59 @@ function ensureLiveProHud() {
     chatBox.parentNode.insertBefore(pin, chatBox);
   }
 
-  // Action Toolbar (Like, Comment, Gift, Invite Guest, PK Battle, More ...)
   const inputRow = bg.querySelector('.live-input-row');
   if (inputRow && !document.getElementById('live-pro-actions-bar')) {
     const giftBar = bg.querySelector('.gift-bar');
-    if (giftBar) giftBar.style.display = 'none'; // Gift Store button se khulega
+    if (giftBar) giftBar.style.display = 'none';
 
     const act = document.createElement('div');
     act.id = 'live-pro-actions-bar';
-    act.style.cssText = 'display:flex;justify-content:space-between;gap:5px;margin-bottom:8px;position:relative;z-index:5;';
+    act.style.cssText = 'display:flex;justify-content:space-between;gap:4px;margin-bottom:8px;position:relative;z-index:5;';
     act.innerHTML = `
-      <button class="t-chip" style="flex:1;justify-content:center;" onclick="sendRealLiveLike()">❤️ Like</button>
-      <button class="t-chip" style="flex:1;justify-content:center;" onclick="document.getElementById('live-chat-input')?.focus()">💬 Chat</button>
-      <button class="t-chip active" style="flex:1;justify-content:center;border-color:#facc15;" onclick="openLiveGiftStore()">🎁 Gift</button>
-      <button class="t-chip" id="btn-invite-guest" style="flex:1;justify-content:center;" onclick="openInviteGuestModal()">👥 Guest</button>
-      <button class="t-chip" id="btn-pk-battle" style="flex:1;justify-content:center;" onclick="openPkChallengeModal()">⚔️ PK</button>
-      <button class="t-chip" style="justify-content:center;" onclick="openLiveMoreOptions()">⋯</button>`;
+      <button class="t-chip" style="flex:1;justify-content:center;padding:6px 4px;" onclick="sendRealLiveLike()">❤️ Like</button>
+      <button class="t-chip" style="flex:1;justify-content:center;padding:6px 4px;" onclick="document.getElementById('live-chat-input')?.focus()">💬 Chat</button>
+      <button class="t-chip active" style="flex:1;justify-content:center;padding:6px 4px;border-color:#facc15;" onclick="openLiveGiftStore()">🎁 Gift</button>
+      <button class="t-chip" id="btn-invite-guest" style="flex:1;justify-content:center;padding:6px 4px;" onclick="openInviteGuestModal()">👥 Guest</button>
+      <button class="t-chip" id="btn-pk-battle" style="flex:1;justify-content:center;padding:6px 4px;" title="Following LIVE PK" onclick="openFollowingPkModal()">⚔️ PK</button>
+      <button class="t-chip" id="btn-live-beauty" style="justify-content:center;padding:6px 7px;" title="Beauty Filters" onclick="openLiveBeautyModal()">✨</button>
+      <button class="t-chip" style="justify-content:center;padding:6px 7px;" onclick="openLiveMoreOptions()">⋯</button>`;
     inputRow.parentNode.insertBefore(act, inputRow);
 
-    // Replace old Send Gift button on inputRow with Send Comment
     const oldGiftBtn = inputRow.querySelector('.send-gift-btn');
     if (oldGiftBtn) oldGiftBtn.style.display = 'none';
     const inp = document.getElementById('live-chat-input');
     if (inp) inp.onkeydown = e => { if (e.key === 'Enter') window.sendLiveChat(); };
   }
 }
+
+window.openLiveBeautyModal = function () {
+  const mb = document.getElementById('modal-backdrop');
+  if (mb) mb.style.zIndex = '95';
+  const cards = LIVE_BEAUTY_FILTERS.map(f => {
+    const sel = liveBeautyFilter === f.val;
+    return `<button class="follow-btn ${sel ? 'following' : ''}" style="padding:11px 8px;font-size:12.5px;border-color:${sel ? '#facc15' : 'rgba(168,85,247,0.4)'};background:${sel ? 'linear-gradient(90deg,#9333ea,#c026d3)' : '#1b0a3b'};" onclick="applyLiveBeautyFilter('${f.val}','${esc(f.name)}')">${f.name}</button>`;
+  }).join('');
+  document.getElementById('modal-content').innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+      <span style="font-size:15.5px;font-weight:800;color:var(--gold);">✨ Face Glow &amp; Beauty Filters</span>
+      <button class="icon-btn" onclick="closeModal()">✕</button>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px;">${cards}</div>
+    <button class="primary-btn" onclick="closeModal()">Done</button>`;
+  document.getElementById('modal-backdrop').classList.add('active');
+};
+
+window.applyLiveBeautyFilter = async function (val, label) {
+  liveBeautyFilter = val || 'none';
+  const stg = document.getElementById('agora-live-stage');
+  if (stg) stg.style.filter = liveBeautyFilter;
+  closeModal();
+  const u = auth.currentUser;
+  if (u && liveHostUid === u.uid) {
+    updateDoc(doc(db, 'liveRooms', u.uid), { liveFilter: liveBeautyFilter }).catch(() => {});
+  }
+  showToast('✨ Filter: ' + (label || 'Applied'));
+};
 
 function startLiveDurationTicker(startTime) {
   clearInterval(liveDurationTimer);
@@ -322,6 +389,7 @@ function startLiveDurationTicker(startTime) {
 
 async function stopRealAgoraLive() {
   clearInterval(liveDurationTimer);
+  clearInterval(liveHeartbeatTimer);
   if (liveRoomUnsub) { try { liveRoomUnsub(); } catch {} liveRoomUnsub = null; }
   if (liveChatUnsub) { try { liveChatUnsub(); } catch {} liveChatUnsub = null; }
   try { if (agoraAudioTrack) { agoraAudioTrack.stop(); agoraAudioTrack.close(); agoraAudioTrack = null; } } catch {}
@@ -329,7 +397,7 @@ async function stopRealAgoraLive() {
   try { if (agoraClient) { await agoraClient.leave(); agoraClient = null; } } catch {}
 
   const st = document.getElementById('agora-live-stage');
-  if (st) { st.innerHTML = ''; st.style.display = 'none'; }
+  if (st) { st.innerHTML = ''; st.style.display = 'none'; st.style.filter = 'none'; st.style.width = '100%'; st.style.left = '0'; st.style.top = '0'; st.style.bottom = '0'; }
 
   const u = auth.currentUser;
   if (u && liveHostUid === u.uid && state.isSelfLive) {
@@ -342,6 +410,7 @@ async function stopRealAgoraLive() {
   liveHostUid = null;
   _currentRoomData = null;
   liveReplyTo = null;
+  liveBeautyFilter = 'none';
 }
 
 function subscribeLiveRoomMeta(hostUid) {
@@ -361,6 +430,9 @@ function subscribeLiveRoomMeta(hostUid) {
     const cEl = document.getElementById('live-pro-coins'); if (cEl) cEl.textContent = `🪙 ${(r.totalGiftCoins || 0).toLocaleString('en-IN')}`;
     const lEl = document.getElementById('live-pro-likes'); if (lEl) lEl.textContent = `❤️ ${r.likesCount || 0}`;
     const tEl = document.getElementById('live-pro-title-pill'); if (tEl) tEl.textContent = r.title || 'LIVE';
+
+    const stg = document.getElementById('agora-live-stage');
+    if (stg && r.liveFilter !== undefined) stg.style.filter = r.liveFilter || 'none';
 
     const pin = document.getElementById('live-pinned-banner');
     if (pin) {
@@ -463,6 +535,7 @@ async function startRealAgoraHostLive(opts) {
   if (!u) return;
   await stopRealAgoraLive();
   ensureLiveProHud();
+  updateHostButtonsVisibility(true);
   document.getElementById('overlay-live').classList.add('active');
 
   liveHostUid = u.uid;
@@ -470,6 +543,7 @@ async function startRealAgoraHostLive(opts) {
   state.liveFacing = opts.facing || 'user';
   liveIsCamOn = opts.camOn !== false;
   liveIsMicOn = opts.micOn !== false;
+  liveBeautyFilter = opts.filter || 'none';
 
   document.getElementById('live-host-name').textContent = state.profile.name || 'You';
   document.getElementById('live-host-handle').textContent = state.profile.handle || '@TikkiUser';
@@ -481,7 +555,7 @@ async function startRealAgoraHostLive(opts) {
   const bar = document.getElementById('live-filter-bar'); if (bar) bar.style.display = 'none';
 
   const stg = document.getElementById('agora-live-stage');
-  if (stg) { stg.style.display = 'block'; stg.style.filter = 'none'; }
+  if (stg) { stg.style.display = 'block'; stg.style.filter = liveBeautyFilter; stg.style.width = '100%'; stg.style.left = '0'; stg.style.top = '0'; stg.style.bottom = '0'; }
 
   try {
     showToast('⏳ Agora LIVE start ho raha hai...');
@@ -513,17 +587,27 @@ async function startRealAgoraHostLive(opts) {
       coverUrl: opts.coverUrl || dpSmall,
       title: opts.title || 'LIVE on Tikki Nova',
       audience: opts.audience || 'public',
+      liveFilter: liveBeautyFilter,
       channelName: ch,
       active: true,
+      activePkId: null,
       viewersCount: 1,
       likesCount: 0,
       giftCount: 0,
       totalGiftCoins: 0,
       mutedUids: [],
       blockedUids: [],
-      startedAt: now
+      startedAt: now,
+      lastPing: now
     });
     await updateDoc(doc(db, 'publicProfiles', u.uid), { isLive: true }).catch(() => {});
+
+    clearInterval(liveHeartbeatTimer);
+    liveHeartbeatTimer = setInterval(() => {
+      if (state.isSelfLive && auth.currentUser) {
+        updateDoc(doc(db, 'liveRooms', auth.currentUser.uid), { lastPing: Date.now(), active: true }).catch(() => {});
+      }
+    }, 20000);
 
     startLiveDurationTicker(now);
     subscribeLiveRoomMeta(u.uid);
@@ -534,7 +618,7 @@ async function startRealAgoraHostLive(opts) {
     alert('Go Live Error: ' + (err.message || err));
     window.closeLiveScreen();
   }
-};
+}
 
 window.watchAgoraLive = async function (hostUid) {
   const u = auth.currentUser;
@@ -548,6 +632,7 @@ window.watchAgoraLive = async function (hostUid) {
   document.querySelectorAll('video').forEach(v => { try { v.pause(); } catch {} });
   await stopRealAgoraLive();
   ensureLiveProHud();
+  updateHostButtonsVisibility(false);
   document.getElementById('overlay-live').classList.add('active');
   liveHostUid = hostUid;
 
@@ -562,7 +647,7 @@ window.watchAgoraLive = async function (hostUid) {
   const bar = document.getElementById('live-filter-bar'); if (bar) bar.style.display = 'none';
 
   const stg = document.getElementById('agora-live-stage');
-  if (stg) { stg.style.display = 'block'; stg.style.filter = 'none'; }
+  if (stg) { stg.style.display = 'block'; stg.style.filter = room.liveFilter || 'none'; stg.style.width = '100%'; stg.style.left = '0'; stg.style.top = '0'; stg.style.bottom = '0'; }
 
   try {
     showToast('🔴 LIVE stream join ho rahi hai...');
@@ -593,7 +678,9 @@ window.watchAgoraLive = async function (hostUid) {
 window.openLiveScreen = function (isHost) {
   if (isHost === true) { window.openLiveSetup(); return; }
   const myUid = auth.currentUser ? auth.currentUser.uid : '';
-  const firstRoom = _activeLiveRooms.find(r => r.active && r.hostUid !== myUid);
+  const firstRoom = _activeLiveRooms.find(r =>
+    r.active && r.hostUid !== myUid && !(r.lastPing && (Date.now() - r.lastPing > 75000))
+  );
   if (firstRoom) window.watchAgoraLive(firstRoom.hostUid);
   else showToast('Abhi koi LIVE nahi hai — khud + → Go Live karein!');
 };
@@ -622,13 +709,7 @@ window.sendLiveChat = async function () {
   }
   inp.value = '';
   inp.placeholder = 'Say something...';
-  const payload = {
-    uid: u.uid,
-    user: state.profile.handle || 'User',
-    text: txt,
-    isGift: false,
-    createdAt: Date.now()
-  };
+  const payload = { uid: u.uid, user: state.profile.handle || 'User', text: txt, isGift: false, createdAt: Date.now() };
   if (liveReplyTo) { payload.replyTo = liveReplyTo; liveReplyTo = null; }
   await addDoc(collection(db, 'liveRooms', liveHostUid, 'chat'), payload).catch(() => {});
 };
@@ -645,7 +726,7 @@ window.openLiveMoreOptions = function () {
         <button class="t-chip ${liveIsCamOn ? 'active' : ''}" style="justify-content:center;padding:10px;" onclick="toggleLiveCamHost()">📸 ${liveIsCamOn ? 'Camera Off' : 'Camera On'}</button>
         <button class="t-chip ${liveIsMicOn ? 'active' : ''}" style="justify-content:center;padding:10px;" onclick="toggleLiveMicHost()">🎤 ${liveIsMicOn ? 'Mic Mute' : 'Mic Unmute'}</button>
         <button class="t-chip" style="justify-content:center;padding:10px;" onclick="closeModal();flipLiveCameraHost()">🔄 Switch Camera</button>
-        <button class="t-chip" style="justify-content:center;padding:10px;" onclick="toggleGiftSoundMute()">🔇 Gift Sound</button>
+        <button class="t-chip active" style="justify-content:center;padding:10px;" onclick="closeModal();openLiveBeautyModal()">✨ Beauty Filter</button>
       </div>` : `
       <button class="follow-btn" style="width:100%;padding:10px;margin-bottom:8px;background:#230c4a;" onclick="toggleGiftSoundMute()">🔇 Mute / Unmute Gift Music</button>
       <button class="follow-btn" style="width:100%;padding:10px;margin-bottom:8px;background:rgba(239,68,68,0.2);border-color:#ef4444;color:#fca5a5;" onclick="reportCloudUser && reportCloudUser('${liveHostUid}')">🚩 Report LIVE</button>`}
@@ -682,18 +763,20 @@ window.flipLiveCameraHost = async function () {
 };
 window.flipLiveCamera = window.flipLiveCameraHost;
 
-// Fallbacks before Step 4 & Step 5 load
 if (!window.openLiveGiftStore) window.openLiveGiftStore = () => openVideoGiftModal();
 if (!window.toggleGiftSoundMute) window.toggleGiftSoundMute = () => { window._giftSoundMuted = !window._giftSoundMuted; closeModal(); showToast(window._giftSoundMuted ? '🔇 Gift Sound Muted' : '🔊 Gift Sound On'); };
-if (!window.openInviteGuestModal) window.openInviteGuestModal = () => showToast('⏳ Step 5 mein Invite Guest add hoga!');
+if (!window.openInviteGuestModal) window.openInviteGuestModal = () => showToast('⏳ Invite Guest load ho raha hai...');
+if (!window.openFollowingPkModal) window.openFollowingPkModal = () => showToast('⏳ PK System load ho raha hai...');
 
-// Live Rooms Badge in Stories Bar
 function renderLiveStoriesStrip() {
   const bar = document.querySelector('#screen-home .stories-bar'); if (!bar) return;
   bar.querySelectorAll('.agora-live-item').forEach(el => el.remove());
   const myUid = auth.currentUser ? auth.currentUser.uid : '';
+  const now = Date.now();
   _activeLiveRooms.forEach(r => {
-    if (!r.active || r.hostUid === myUid || (typeof isUserBlocked === 'function' && isUserBlocked(r.hostUid))) return;
+    if (!r.active || r.hostUid === myUid) return;
+    if (r.lastPing && (now - r.lastPing > 75000)) return;
+    if (typeof isUserBlocked === 'function' && isUserBlocked(r.hostUid)) return;
     const item = document.createElement('div');
     item.className = 'story-item agora-live-item';
     const dp = r.coverUrl || r.hostDp;
@@ -710,6 +793,14 @@ function renderLiveStoriesStrip() {
     else bar.appendChild(item);
   });
 }
+
+window.addEventListener('pagehide', () => {
+  const u = auth.currentUser;
+  if (u && state.isSelfLive) {
+    deleteDoc(doc(db, 'liveRooms', u.uid)).catch(() => {});
+    updateDoc(doc(db, 'publicProfiles', u.uid), { isLive: false }).catch(() => {});
+  }
+});
 
 onAuthStateChanged(auth, user => {
   if (!user) { _activeLiveRooms = []; renderLiveStoriesStrip(); return; }
