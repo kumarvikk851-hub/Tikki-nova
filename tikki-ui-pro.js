@@ -2157,3 +2157,760 @@ onAuthStateChanged(auth, user => {
 if (window._allCloudPosts && window._allCloudPosts.length && typeof window.renderCloudHomeAndReels === 'function') {
   window.renderCloudHomeAndReels();
 }
+/* ================= FINAL UPDATES: HOME, REELS FULLSCREEN, PULL-REFRESH & UNLIMITED FOLLOW ================= */
+(function hideHomeReferBanner() {
+  const rb = document.querySelector('#screen-home .refer-banner');
+  if (rb) rb.style.display = 'none';
+})();
+
+let _myFollowingSet = new Set();
+let _proFollowUnsub = null;
+
+onAuthStateChanged(auth, user => {
+  if (_proFollowUnsub) { try { _proFollowUnsub(); } catch {} _proFollowUnsub = null; }
+  _myFollowingSet = new Set();
+  if (!user) return;
+  _proFollowUnsub = onSnapshot(query(collection(db, 'follows'), where('fromUid', '==', user.uid)), snap => {
+    const next = new Set();
+    snap.forEach(d => { const x = d.data(); if (x.toUid) next.add(x.toUid); });
+    _myFollowingSet = next;
+    document.querySelectorAll('[data-follow-uid]').forEach(btn => {
+      const uid = btn.dataset.followUid;
+      const f = _myFollowingSet.has(uid);
+      btn.textContent = btn.classList.contains('reels-follow-outline') ? (f ? 'Following ✓' : '+ Follow') : (f ? 'Following' : 'Follow');
+      btn.classList.toggle('following', f);
+      if (btn.classList.contains('reels-follow-outline')) {
+        btn.style.background = f ? 'rgba(147,51,234,0.85)' : 'rgba(255,255,255,0.12)';
+        btn.style.borderColor = f ? 'var(--gold)' : 'rgba(255,255,255,0.65)';
+      }
+    });
+  });
+});
+
+// Unlimited users Follow / Unfollow (even if user is not yet in state.usersList)
+window.toggleUserFollow = async function (targetUid) {
+  const myUid = auth.currentUser ? auth.currentUser.uid : '';
+  if (!myUid || !targetUid || targetUid === myUid) return;
+  const fRef = doc(db, 'follows', myUid + '_' + targetUid);
+  const currentlyFollowing = _myFollowingSet.has(targetUid);
+  try {
+    if (currentlyFollowing) {
+      _myFollowingSet.delete(targetUid);
+      await deleteDoc(fRef);
+      showToast('Unfollowed');
+    } else {
+      _myFollowingSet.add(targetUid);
+      await setDoc(fRef, { fromUid: myUid, toUid: targetUid, createdAt: Date.now() });
+      await addDoc(collection(db, 'notifications'), {
+        toUid: targetUid, fromUid: myUid, type: 'follow',
+        text: `➕ <b>${esc(state.profile.handle)}</b> ne aapko follow kiya`,
+        unread: true, createdAt: Date.now()
+      }).catch(() => {});
+      showToast('✓ Following!');
+    }
+  } catch (e) { showToast('⚠️ Follow error: ' + (e.message || e)); }
+};
+
+window.handleInlineFollowTap = async function (targetUid) {
+  await window.toggleUserFollow(targetUid);
+  const f = _myFollowingSet.has(targetUid);
+  document.querySelectorAll(`[data-follow-uid="${targetUid}"]`).forEach(btn => {
+    btn.textContent = btn.classList.contains('reels-follow-outline') ? (f ? 'Following ✓' : '+ Follow') : (f ? 'Following' : 'Follow');
+    btn.classList.toggle('following', f);
+    if (btn.classList.contains('reels-follow-outline')) {
+      btn.style.background = f ? 'rgba(147,51,234,0.85)' : 'rgba(255,255,255,0.12)';
+      btn.style.borderColor = f ? 'var(--gold)' : 'rgba(255,255,255,0.65)';
+    }
+  });
+};
+
+// Hide Bottom 5 Buttons on Reels & Fullscreen Video + Back to Home
+function syncBottomNavVisibility() {
+  const nav = document.querySelector('.bottom-nav');
+  if (!nav) return;
+  const reelsActive = document.getElementById('screen-reels')?.classList.contains('active');
+  const fullActive = document.getElementById('overlay-profile-posts')?.classList.contains('active');
+  nav.style.display = (reelsActive || fullActive) ? 'none' : 'flex';
+}
+
+(function setupReelsNavAndBack() {
+  const topOv = document.querySelector('#screen-reels .reels-top-overlay');
+  const brandRow = topOv?.querySelector('.brand-row');
+  if (brandRow && !document.getElementById('reels-back-home-btn')) {
+    const bk = document.createElement('button');
+    bk.id = 'reels-back-home-btn';
+    bk.className = 'icon-btn';
+    bk.style.cssText = 'background:rgba(0,0,0,0.55);margin-right:6px;';
+    bk.textContent = '←';
+    bk.onclick = () => switchTab('home');
+    brandRow.insertBefore(bk, brandRow.firstChild);
+  }
+  const origSwitch = window.switchTab;
+  window.switchTab = function (tab) {
+    const res = typeof origSwitch === 'function' ? origSwitch(tab) : undefined;
+    syncBottomNavVisibility();
+    return res;
+  };
+  if (window.MutationObserver) {
+    const obs = new MutationObserver(syncBottomNavVisibility);
+    const rs = document.getElementById('screen-reels');
+    if (rs) obs.observe(rs, { attributes: true, attributeFilter: ['class'] });
+    const appShell = document.querySelector('.app-shell');
+    if (appShell) obs.observe(appShell, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+  }
+  syncBottomNavVisibility();
+})();
+
+// Pull-Down In-App Refresh (Shuffles to a new photo/video on Home & Reels)
+(function setupPullDownRefresh() {
+  let startY = 0, pulling = false, activeType = '';
+  const pill = document.createElement('div');
+  pill.id = 'tn-pull-refresh-pill';
+  pill.style.cssText = 'position:absolute;top:14px;left:50%;transform:translateX(-50%);z-index:95;background:linear-gradient(90deg,#9333ea,#ec4899);border:1.5px solid #facc15;color:#fff;padding:6px 14px;border-radius:20px;font-size:12px;font-weight:800;display:none;box-shadow:0 4px 16px rgba(0,0,0,0.6);';
+  pill.textContent = '🔄 Refreshing...';
+  document.querySelector('.app-shell')?.appendChild(pill);
+
+  function triggerFeedRefresh(kind) {
+    const arr = window._allCloudPosts;
+    if (Array.isArray(arr) && arr.length > 1) {
+      const first = arr.shift();
+      for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+      }
+      arr.push(first);
+    }
+    if (typeof window.renderCloudHomeAndReels === 'function') window.renderCloudHomeAndReels();
+    if (kind === 'home') {
+      const hs = document.getElementById('screen-home');
+      if (hs) hs.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      const rf = document.getElementById('reels-snap-feed');
+      if (rf) rf.scrollTo({ top: 0, behavior: 'auto' });
+      const firstVid = rf?.querySelector('.full-post-slide video');
+      if (firstVid) { firstVid.muted = false; firstVid.play().catch(() => { firstVid.muted = true; firstVid.play().catch(() => {}); }); }
+    }
+    showToast('🔄 Refreshed! Naya video/photo chal raha hai');
+  }
+
+  document.addEventListener('touchstart', e => {
+    if (!e.touches || e.touches.length !== 1) return;
+    const anyModalOrOverlay = document.getElementById('modal-backdrop')?.classList.contains('active') ||
+      Array.from(document.querySelectorAll('.overlay-screen, .full-posts-overlay')).some(x => x.classList.contains('active'));
+    if (anyModalOrOverlay) { pulling = false; return; }
+    const hs = document.getElementById('screen-home');
+    const rs = document.getElementById('screen-reels');
+    const rf = document.getElementById('reels-snap-feed');
+    if (hs?.classList.contains('active') && hs.scrollTop <= 2) {
+      pulling = true; activeType = 'home'; startY = e.touches[0].clientY;
+    } else if (rs?.classList.contains('active') && (!rf || rf.scrollTop <= 2)) {
+      pulling = true; activeType = 'reels'; startY = e.touches[0].clientY;
+    } else { pulling = false; }
+  }, { passive: true });
+
+  document.addEventListener('touchmove', e => {
+    if (!pulling || !e.touches || !e.touches[0]) return;
+    const dy = e.touches[0].clientY - startY;
+    if (dy > 35) {
+      pill.style.display = 'block';
+      pill.textContent = dy > 80 ? '✨ Release to Refresh' : '⬇️ Pull down to Refresh';
+    } else {
+      pill.style.display = 'none';
+    }
+  }, { passive: true });
+
+  document.addEventListener('touchend', e => {
+    if (!pulling) return;
+    const endY = e.changedTouches && e.changedTouches[0] ? e.changedTouches[0].clientY : startY;
+    const dy = endY - startY;
+    pulling = false;
+    pill.style.display = 'none';
+    if (dy > 80) triggerFeedRefresh(activeType);
+  }, { passive: true });
+})();
+
+function buildUnifiedSlideV2(p, isFullscreenOverlay) {
+  const myUid = auth.currentUser ? auth.currentUser.uid : '';
+  const key = p.docId || String(p.id);
+  const flt = p.filter || 'none';
+  const ov = p.overlays || {};
+  const mScale = ov.mediaScale || 1;
+  const ts = Number(ov.trimStart || 0), te = Number(ov.trimEnd || 0);
+  const trimAttr = (te > ts) ? `ontimeupdate="if(this.currentTime<${ts}||this.currentTime>=${te})this.currentTime=${ts};"` : '';
+  const media = p.type === 'photo'
+    ? `<img src="${p.mediaUrl}" style="width:100%;height:100%;object-fit:cover;filter:${flt};transform:scale(${mScale});" />`
+    : `<video src="${p.mediaUrl}" loop playsinline ${trimAttr} style="width:100%;height:100%;object-fit:cover;filter:${flt};transform:scale(${mScale});" onclick="this.muted=!this.muted;showToast(this.muted?'🔇 Muted':'🔊 Sound On')"></video>`;
+
+  const liked = Array.isArray(p.likedBy) && myUid && p.likedBy.includes(myUid);
+  const isSaved = savedIds.includes(key);
+  const isMe = p.uid === myUid;
+  const following = _myFollowingSet.has(p.uid);
+  const liveRoom = getLiveRoomForUid(p.uid);
+
+  return `
+    <div class="full-post-slide" id="${isFullscreenOverlay ? 'hfs-' : 'rfs-'}${p.id}" data-pid="${p.id}" data-docid="${esc(p.docId || '')}" data-uid="${esc(p.uid || '')}" style="scroll-snap-stop:always;">
+      ${media}
+      ${renderOverlaysHtml(p.overlays)}
+      <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,0.32) 0%,transparent 22%,transparent 58%,rgba(0,0,0,0.84) 100%);pointer-events:none;z-index:2;"></div>
+
+      <div class="reels-right-rail" style="bottom:22px;z-index:8;">
+        <div class="reels-avatar-live-wrap" onclick="event.stopPropagation();if(getLiveRoomForUid('${esc(p.uid)}')){window.watchAgoraLive('${esc(p.uid)}');}else{openUserPublicProfile('${esc(p.uid)}');}">
+          <div class="reels-avatar-circle ${liveRoom ? 'live-dp-ring' : ''}" style="${p.authorDp ? `background-image:url('${p.authorDp}');background-size:cover;background-position:center;` : ''}">${p.authorDp ? '' : '👤'}</div>
+          <span class="reels-live-tag" style="display:${liveRoom ? 'inline-block' : 'none'};">LIVE</span>
+        </div>
+        <button class="reels-action" onclick="event.stopPropagation();window.toggleCloudPostLike('${esc(key)}')"><span style="font-size:24px;">${liked ? '❤️' : '🤍'}</span><span>${esc(p.likes ?? 0)}</span></button>
+        <button class="reels-action" onclick="event.stopPropagation();window.openCloudPostComments('${esc(key)}')"><span style="font-size:23px;">💬</span><span>${esc(p.comments ?? 0)}</span></button>
+        <button class="reels-action" onclick="event.stopPropagation();window.openCloudPostShare('${esc(key)}')"><span style="font-size:23px;">↗️</span><span>${esc(p.shares ?? 0)}</span></button>
+        <button class="reels-action" data-save-key="${esc(key)}" onclick="event.stopPropagation();window.toggleSaveCloudPost('${esc(key)}')"><span class="save-ic" style="font-size:23px;">${isSaved ? '🔖' : '📑'}</span><span class="save-lbl" style="color:${isSaved ? 'var(--gold)' : '#fff'};">${isSaved ? 'Saved' : 'Save'}</span></button>
+        <button class="reels-action" onclick="event.stopPropagation();window.openVideoGiftModal({uid:'${esc(p.uid)}',name:'${esc(p.authorName || 'Creator')}',handle:'${esc(p.authorHandle || '@Creator')}',dp:'${esc(p.authorDp || '')}'})"><span style="font-size:23px;">🎁</span><span style="color:var(--gold);">Gift</span></button>
+        ${p.type !== 'photo' ? `<button class="reels-action" onclick="event.stopPropagation();const v=this.closest('.full-post-slide').querySelector('video');if(v){v.muted=!v.muted;showToast(v.muted?'🔇 Sound Muted':'🔊 Sound On');}"><span style="font-size:21px;">🎵</span><span>Sound</span></button>` : ''}
+        <button class="reels-action" onclick="event.stopPropagation();window.openPostThreeDotMenu('${esc(key)}',true)"><span style="font-size:21px;">⋮</span><span>More</span></button>
+        <div class="vinyl-disc" onclick="event.stopPropagation();showToast('🎵 ${esc(p.music || 'Original Sound - Tikki Nova')}')"></div>
+      </div>
+
+      <div class="reels-bottom-info" style="bottom:22px;z-index:8;">
+        <div class="reels-creator-inline">
+          <div class="mini-avatar" style="width:34px;height:34px;cursor:pointer;${p.authorDp ? `background-image:url('${p.authorDp}');` : ''}" onclick="event.stopPropagation();openUserPublicProfile('${esc(p.uid)}')">${p.authorDp ? '' : '👤'}</div>
+          <span style="font-size:15px;font-weight:800;cursor:pointer;" onclick="event.stopPropagation();openUserPublicProfile('${esc(p.uid)}')">${esc(p.authorHandle || p.authorName || '@Creator')}</span>
+          <span style="background:#38bdf8;color:#fff;border-radius:50%;width:16px;height:16px;font-size:10px;display:inline-flex;align-items:center;justify-content:center;font-weight:900;">✓</span>
+          ${!isMe && p.uid ? `<button class="reels-follow-outline ${following ? 'following' : ''}" data-follow-uid="${esc(p.uid)}" style="${following ? 'background:rgba(147,51,234,0.85);border-color:var(--gold);' : ''}" onclick="event.stopPropagation();window.handleInlineFollowTap('${esc(p.uid)}')">${following ? 'Following ✓' : '+ Follow'}</button>` : ''}
+        </div>
+        <div class="caption" style="font-size:13px;">${esc(p.caption || '#TikkiNova')}</div>
+        <div class="sound-tag">🎵 ${esc(p.music || 'Original Sound - Tikki Nova')}</div>
+        <div class="reels-watching-line" style="display:${liveRoom ? 'flex' : 'none'};" onclick="event.stopPropagation();if(getLiveRoomForUid('${esc(p.uid)}')) window.watchAgoraLive('${esc(p.uid)}');">
+          <span>👁️ ${liveRoom ? Math.max(1, liveRoom.viewersCount || 1) : 1} watching</span><span style="color:#ef4444;font-size:10px;">●</span><span style="font-weight:800;">LIVE</span>
+        </div>
+      </div>
+    </div>`;
+}
+window.openHomeFullScreenFeed = function (startId, customList) {
+  pauseAllFeedVideos();
+  const base = Array.isArray(customList) && customList.length
+    ? customList
+    : (window._allCloudPosts || []).filter(p => p.mediaUrl && !(state.blockedUsers || []).includes(p.uid) && !hiddenIds.includes(p.docId || String(p.id)));
+  if (!base.length) return;
+
+  let ov = document.getElementById('overlay-profile-posts');
+  if (!ov) {
+    ov = document.createElement('div');
+    ov.id = 'overlay-profile-posts';
+    ov.className = 'full-posts-overlay';
+    document.querySelector('.app-shell').appendChild(ov);
+  }
+  const slides = base.map(p => buildUnifiedSlideV2(p, true)).join('');
+  ov.innerHTML = `
+    <div style="position:absolute;top:12px;left:14px;right:14px;z-index:12;display:flex;justify-content:space-between;align-items:center;">
+      <span style="background:rgba(0,0,0,0.6);padding:5px 12px;border-radius:16px;font-size:12.5px;font-weight:800;">Tikki Nova Videos</span>
+      <button class="icon-btn" style="background:rgba(0,0,0,0.65);" onclick="closeFullPosts()">✕</button>
+    </div>
+    <div class="full-posts-scroller" id="full-posts-scroller">${slides}</div>`;
+  ov.classList.add('active');
+  syncBottomNavVisibility();
+
+  const scroller = document.getElementById('full-posts-scroller');
+  const target = document.getElementById('hfs-' + startId);
+  if (target) target.scrollIntoView({ behavior: 'auto' });
+  const fv = target ? target.querySelector('video') : null;
+  if (fv) { fv.muted = false; fv.play().catch(() => { fv.muted = true; fv.play().catch(() => {}); }); }
+
+  if (window._postObs) { window._postObs.disconnect(); window._postObs = null; }
+  if (scroller && window.IntersectionObserver) {
+    window._postObs = new IntersectionObserver(entries => {
+      entries.forEach(en => {
+        const vid = en.target.querySelector('video');
+        if (!vid) return;
+        if (en.isIntersecting) { vid.muted = false; vid.play().catch(() => { vid.muted = true; vid.play().catch(() => {}); }); }
+        else vid.pause();
+      });
+    }, { root: scroller, threshold: 0.7 });
+    ov.querySelectorAll('.full-post-slide').forEach(sl => window._postObs.observe(sl));
+  }
+};
+
+window.renderCloudHomeAndReels = function () {
+  const rb = document.querySelector('#screen-home .refer-banner');
+  if (rb) rb.style.display = 'none';
+  const nb = document.getElementById('next-cloud-reel-btn');
+  if (nb) nb.remove();
+  syncSavedProfileUI();
+
+  const posts = (window._allCloudPosts || []).filter(p =>
+    p.mediaUrl && !(state.blockedUsers || []).includes(p.uid) && !hiddenIds.includes(p.docId || String(p.id))
+  );
+  if (!posts.length) return;
+  const myUid = auth.currentUser ? auth.currentUser.uid : '';
+
+  const homeScreen = document.getElementById('screen-home');
+  const staticCard = homeScreen ? homeScreen.querySelector('.feed-card:not(.cloud-home-card)') : null;
+  const referBan = homeScreen ? homeScreen.querySelector('.refer-banner') : null;
+  if (homeScreen && referBan) {
+    if (staticCard) staticCard.style.display = 'none';
+    let homeFeed = document.getElementById('home-cloud-feed');
+    if (!homeFeed) {
+      homeFeed = document.createElement('div');
+      homeFeed.id = 'home-cloud-feed';
+      homeScreen.insertBefore(homeFeed, referBan);
+    }
+    homeFeed.innerHTML = posts.map((p, idx) => {
+      const key = p.docId || String(p.id);
+      const flt = p.filter || 'none';
+      const ov = p.overlays || {};
+      const ts = Number(ov.trimStart || 0), te = Number(ov.trimEnd || 0);
+      const trimAttr = (te > ts) ? `ontimeupdate="if(this.currentTime<${ts}||this.currentTime>=${te})this.currentTime=${ts};"` : '';
+      const liked = Array.isArray(p.likedBy) && myUid && p.likedBy.includes(myUid);
+      const isSaved = savedIds.includes(key);
+      const isMe = p.uid === myUid;
+      const following = _myFollowingSet.has(p.uid);
+      const liveRoom = getLiveRoomForUid(p.uid);
+
+      const media = p.type === 'photo'
+        ? `<img src="${p.mediaUrl}" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;filter:${flt};cursor:pointer;" onclick="openHomeFullScreenFeed('${p.id}')" />`
+        : `<video class="home-feed-vid" src="${p.mediaUrl}" loop muted playsinline ${trimAttr} style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;filter:${flt};cursor:pointer;" onclick="openHomeFullScreenFeed('${p.id}')"></video>`;
+
+      return `
+        <div class="feed-card cloud-home-card" data-uid="${esc(p.uid || '')}">
+          ${media}
+          ${renderOverlaysHtml(p.overlays)}
+          <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(12,3,28,0.22) 0%,transparent 30%,transparent 58%,rgba(9,2,20,0.88) 100%);pointer-events:none;z-index:2;"></div>
+          <button class="icon-btn" style="position:absolute;top:12px;right:12px;z-index:8;background:rgba(0,0,0,0.55);" onclick="event.stopPropagation();openPostThreeDotMenu('${esc(key)}',false)">⋮</button>
+          ${idx === 0 ? `<div class="daily-checkin-card" style="right:54px;z-index:8;" onclick="claimDailyCheckIn()"><span style="font-size:20px;">🎁</span><div><div class="text-top" id="checkin-title">${state.checkedIn ? 'Claimed ✓' : 'Daily Check In ›'}</div><div class="text-sub" id="checkin-sub">${state.checkedIn ? '+50 Coins Added' : 'Get 50 Coins ›'}</div></div></div>` : ''}
+          <div class="right-rail" style="z-index:8;">
+            <button class="rail-btn" onclick="event.stopPropagation();toggleCloudPostLike('${esc(key)}')"><div class="rail-icon">${liked ? '❤️' : '🤍'}</div><span class="rail-label">${esc(p.likes ?? 0)}</span></button>
+            <button class="rail-btn" onclick="event.stopPropagation();openCloudPostComments('${esc(key)}')"><div class="rail-icon">💬</div><span class="rail-label">${esc(p.comments ?? 0)}</span></button>
+            <button class="rail-btn" onclick="event.stopPropagation();openCloudPostShare('${esc(key)}')"><div class="rail-icon">↗️</div><span class="rail-label">${esc(p.shares ?? 0)}</span></button>
+            <button class="rail-btn" onclick="event.stopPropagation();openVideoGiftModal({uid:'${esc(p.uid)}',name:'${esc(p.authorName || 'Creator')}',handle:'${esc(p.authorHandle || '@Creator')}',dp:'${esc(p.authorDp || '')}'})"><div class="rail-icon" style="border-color:rgba(250,204,21,0.65);background:rgba(147,51,234,0.45);">🎁</div><span class="rail-label" style="color:var(--gold);">Gift</span></button>
+            <button class="rail-btn" data-save-key="${esc(key)}" onclick="event.stopPropagation();toggleSaveCloudPost('${esc(key)}')"><div class="rail-icon save-ic">${isSaved ? '🔖' : '📑'}</div><span class="rail-label save-lbl" style="color:${isSaved ? 'var(--gold)' : '#fff'};">${isSaved ? 'Saved' : 'Save'}</span></button>
+          </div>
+          <div class="feed-bottom-info" style="z-index:8;">
+            <div class="creator-row">
+              <div style="position:relative;cursor:pointer;" onclick="event.stopPropagation();if(getLiveRoomForUid('${esc(p.uid)}')){window.watchAgoraLive('${esc(p.uid)}');}else{openUserPublicProfile('${esc(p.uid)}');}">
+                <div class="mini-avatar ${liveRoom ? 'live-dp-ring' : ''}" style="${p.authorDp ? `background-image:url('${p.authorDp}');` : ''}">${p.authorDp ? '' : '👤'}</div>
+                <span class="home-dp-live-tag" style="display:${liveRoom ? 'inline-block' : 'none'};position:absolute;bottom:-5px;left:50%;transform:translateX(-50%);background:#ef4444;color:#fff;font-size:7.5px;font-weight:900;padding:0 4px;border-radius:5px;border:1px solid #fff;">LIVE</span>
+              </div>
+              <span class="handle" style="cursor:pointer;" onclick="event.stopPropagation();openUserPublicProfile('${esc(p.uid)}')">${esc(p.authorHandle || p.authorName || '@Creator')} <span style="color:#38bdf8;font-size:12px;">✓</span></span>
+              ${!isMe && p.uid ? `<button class="follow-btn ${following ? 'following' : ''}" data-follow-uid="${esc(p.uid)}" onclick="event.stopPropagation();window.handleInlineFollowTap('${esc(p.uid)}')">${following ? 'Following' : 'Follow'}</button>` : ''}
+            </div>
+            <div class="caption">${esc(p.caption || '')}</div>
+            <div class="sound-tag">🎵 ${esc(p.music || 'Original Sound - Tikki Nova')}</div>
+          </div>
+        </div>`;
+    }).join('');
+
+    if (window._homeFeedObs) { window._homeFeedObs.disconnect(); window._homeFeedObs = null; }
+    if (window.IntersectionObserver) {
+      window._homeFeedObs = new IntersectionObserver(entries => {
+        entries.forEach(en => {
+          const v = en.target.querySelector('video');
+          if (!v) return;
+          if (en.isIntersecting && homeScreen.classList.contains('active')) v.play().catch(() => {});
+          else v.pause();
+        });
+      }, { root: homeScreen, threshold: 0.55 });
+      homeFeed.querySelectorAll('.cloud-home-card').forEach(c => window._homeFeedObs.observe(c));
+    }
+  }
+
+  const stage = document.getElementById('reels-bg-stage');
+  if (stage) {
+    ['reels-default-stage', 'reels-user-video', 'reels-user-img'].forEach(id => {
+      const el = document.getElementById(id); if (el) el.style.display = 'none';
+    });
+    const oldRail = stage.querySelector(':scope > .reels-right-rail');
+    const oldInfo = stage.querySelector(':scope > .reels-bottom-info');
+    if (oldRail) oldRail.style.display = 'none';
+    if (oldInfo) oldInfo.style.display = 'none';
+    const topOv = stage.querySelector('.reels-top-overlay');
+    if (topOv) { topOv.style.position = 'relative'; topOv.style.zIndex = '15'; }
+
+    let feed = document.getElementById('reels-snap-feed');
+    if (!feed) {
+      feed = document.createElement('div');
+      feed.id = 'reels-snap-feed';
+      feed.style.cssText = 'position:absolute;inset:0;overflow-y:auto;scroll-snap-type:y mandatory;overscroll-behavior-y:contain;z-index:5;scrollbar-width:none;';
+      stage.appendChild(feed);
+    }
+    feed.innerHTML = posts.map(p => buildUnifiedSlideV2(p, false)).join('');
+
+    if (window._reelsSnapObs) { window._reelsSnapObs.disconnect(); window._reelsSnapObs = null; }
+    if (window.IntersectionObserver) {
+      window._reelsSnapObs = new IntersectionObserver(entries => {
+        const reelsActive = document.getElementById('screen-reels')?.classList.contains('active');
+        const anyOverlay = Array.from(document.querySelectorAll('.overlay-screen, .full-posts-overlay')).some(el => el.classList.contains('active'));
+        entries.forEach(en => {
+          const v = en.target.querySelector('video');
+          if (!v) return;
+          if (en.isIntersecting && reelsActive && !anyOverlay) {
+            v.muted = false; v.play().catch(() => { v.muted = true; v.play().catch(() => {}); });
+          } else v.pause();
+        });
+      }, { root: feed, threshold: 0.65 });
+      feed.querySelectorAll('.full-post-slide').forEach(sl => window._reelsSnapObs.observe(sl));
+    }
+  }
+  syncBottomNavVisibility();
+};
+
+/* ================= EDITOR V2: SMOOTH DRAG + CUT (NO TRASH BOX), DELETE MEDIA, 1-LINE TRIM, NEXT -> CAPTION PAGE ================= */
+function bindEditorTouchV2(kind) {
+  const ov = document.getElementById(kind === 'reel' ? 'overlay-video-studio' : 'overlay-story-studio');
+  const stage = ov?.querySelector('.ed-stage');
+  if (!stage || stage.dataset.boundV2) return;
+  stage.dataset.boundV2 = '1';
+
+  let dragItem = null, pinchMode = null, pinchStartDist = 0, pinchStartScale = 1, activeStroke = null;
+  const touchDist = (t1, t2) => Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+
+  stage.addEventListener('touchstart', e => {
+    const ed = getEd(kind);
+    const rect = stage.getBoundingClientRect();
+    if (ed.drawMode && e.touches.length === 1) {
+      const t = e.touches[0];
+      activeStroke = { color: ed.drawColor, size: 5, pts: [{ x: (t.clientX - rect.left) / rect.width, y: (t.clientY - rect.top) / rect.height }] };
+      ed.drawStrokes.push(activeStroke); redrawEditorCanvas(kind); return;
+    }
+    if (e.touches.length === 2) {
+      dragItem = null;
+      pinchStartDist = touchDist(e.touches[0], e.touches[1]);
+      const it = ed.selectedId ? ed.items.find(x => x.id === ed.selectedId) : null;
+      if (it) { pinchMode = 'item'; pinchStartScale = it.scale || 1; }
+      else { pinchMode = 'media'; pinchStartScale = ed.mediaScale || 1; }
+      return;
+    }
+    const itemEl = e.target.closest('.ed-drag-item');
+    if (itemEl && !e.target.closest('.ed-item-del')) {
+      const id = Number(itemEl.dataset.id);
+      ed.selectedId = id;
+      dragItem = ed.items.find(x => x.id === id) || null;
+      renderEditorItems(kind);
+    } else if (!e.target.closest('button') && !e.target.closest('.ed-sub-drawer') && !e.target.closest('.ed-zoom-controls') && !e.target.closest('.ed-shutter-bar')) {
+      if (ed.selectedId) { ed.selectedId = null; renderEditorItems(kind); }
+    }
+  }, { passive: true });
+
+  stage.addEventListener('touchmove', e => {
+    const ed = getEd(kind);
+    const rect = stage.getBoundingClientRect();
+    if (ed.drawMode && activeStroke && e.touches.length === 1) {
+      e.preventDefault();
+      const t = e.touches[0];
+      activeStroke.pts.push({ x: (t.clientX - rect.left) / rect.width, y: (t.clientY - rect.top) / rect.height });
+      redrawEditorCanvas(kind); return;
+    }
+    if (pinchMode && e.touches.length === 2 && pinchStartDist > 10) {
+      e.preventDefault();
+      const nextScale = Math.max(0.45, Math.min(3.5, pinchStartScale * (touchDist(e.touches[0], e.touches[1]) / pinchStartDist)));
+      if (pinchMode === 'item' && ed.selectedId) {
+        const it = ed.items.find(x => x.id === ed.selectedId);
+        if (it) { it.scale = Number(nextScale.toFixed(2)); const el = stage.querySelector(`.ed-drag-item[data-id="${it.id}"]`); if (el) el.style.transform = `translate(-50%,-50%) scale(${it.scale})`; }
+      } else if (pinchMode === 'media') {
+        ed.mediaScale = Math.max(1, Math.min(3, Number(nextScale.toFixed(2))));
+        updateEditorMediaView(kind);
+      }
+      return;
+    }
+    if (dragItem && e.touches.length === 1) {
+      e.preventDefault();
+      const t = e.touches[0];
+      dragItem.x = Math.max(2, Math.min(98, ((t.clientX - rect.left) / rect.width) * 100));
+      dragItem.y = Math.max(4, Math.min(96, ((t.clientY - rect.top) / rect.height) * 100));
+      const el = stage.querySelector(`.ed-drag-item[data-id="${dragItem.id}"]`);
+      if (el) { el.style.left = dragItem.x + '%'; el.style.top = dragItem.y + '%'; }
+    }
+  }, { passive: false });
+
+  const stopDrag = () => { activeStroke = null; pinchMode = null; dragItem = null; };
+  stage.addEventListener('touchend', stopDrag);
+  stage.addEventListener('touchcancel', stopDrag);
+}
+
+function buildProEditorDomV2(kind) {
+  const ovId = kind === 'reel' ? 'overlay-video-studio' : 'overlay-story-studio';
+  const ov = document.getElementById(ovId);
+  if (!ov) return null;
+  const isReel = kind === 'reel';
+  const titleHtml = isReel ? 'Shoot &amp; <span style="color:#facc15;">Edit</span>' : 'Create <span style="color:#facc15;">Story</span>';
+  const topActionTxt = isReel ? 'Next ➤' : 'Post Story ➤';
+  const topActionFn = isReel ? `window.openReelCaptionPage()` : `window.edPublish('story')`;
+
+  ov.innerHTML = `
+    <div class="ed-stage" style="position:relative;flex:1;width:100%;height:100%;overflow:hidden;background:${_edBgs[0]};touch-action:none;user-select:none;">
+      <video class="ed-cam-video" autoplay muted playsinline style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:none;z-index:1;"></video>
+      <video class="ed-media-video" autoplay loop playsinline style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:none;z-index:1;"></video>
+      <img class="ed-media-img" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:none;z-index:1;" alt="Preview" />
+      <canvas class="ed-draw-canvas" style="position:absolute;inset:0;width:100%;height:100%;z-index:4;pointer-events:none;"></canvas>
+      <div class="ed-items-layer" style="position:absolute;inset:0;z-index:6;pointer-events:none;"></div>
+
+      <div class="ed-empty-hint" style="position:absolute;inset:0;z-index:2;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none;text-align:center;padding:24px;">
+        <div style="font-size:56px;margin-bottom:8px;">${isReel ? '🎬' : '✨'}</div>
+        <div style="font-size:13.5px;font-weight:800;color:#fde047;">${isReel ? 'Camera se Shoot karein ya Gallery kholein' : 'Photo/Video, Text, Stickers ya Draw add karein'}</div>
+      </div>
+
+      <div style="position:absolute;top:0;left:0;right:0;z-index:15;display:flex;align-items:center;justify-content:space-between;padding:12px 14px;background:linear-gradient(180deg,rgba(0,0,0,0.68),transparent);">
+        <button class="icon-btn" style="background:rgba(15,5,32,0.72);border:1px solid rgba(255,255,255,0.22);" onclick="window.edClose('${kind}')">✕</button>
+        <div style="font-size:16px;font-weight:900;text-shadow:0 2px 6px #000;">${titleHtml}</div>
+        <button class="gold-btn" style="width:auto;padding:7px 14px;font-size:12px;border-radius:20px;box-shadow:0 4px 14px rgba(250,204,21,0.35);" onclick="${topActionFn}">${topActionTxt}</button>
+      </div>
+
+      <div class="ed-music-pill" style="position:absolute;top:58px;left:14px;z-index:12;background:rgba(0,0,0,0.62);border:1px solid rgba(250,204,21,0.65);padding:4px 10px;border-radius:16px;font-size:11px;font-weight:700;color:#fde047;max-width:65%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">🎵 ${esc(getEd(kind).music)}</div>
+
+      <div class="ed-right-rail" style="position:absolute;right:10px;top:64px;z-index:15;display:flex;flex-direction:column;gap:9px;align-items:center;">
+        ${[
+          ['Aa', 'Text', `window.edOpenText('${kind}')`],
+          ['😊', 'Stickers', `window.edOpenStickers('${kind}')`],
+          ['🎵', 'Music', `window.edOpenMusic('${kind}')`],
+          ['✨', 'Effects', `window.edOpenEffects('${kind}')`],
+          ['〰️', 'Draw', `window.edToggleDraw('${kind}')`],
+          ['⬇️', 'Save', `window.edSaveDownload('${kind}')`],
+          ['⋯', 'More', `window.edOpenMore('${kind}')`]
+        ].map(([ic, lbl, fn]) => `
+          <button onclick="${fn}" style="background:none;border:none;color:#fff;display:flex;flex-direction:column;align-items:center;gap:2px;cursor:pointer;">
+            <span style="width:40px;height:40px;border-radius:50%;background:rgba(15,5,32,0.72);border:1px solid rgba(255,255,255,0.28);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;font-size:${ic === 'Aa' ? '14px;font-weight:900' : '17px'};">${ic}</span>
+            <span style="font-size:10px;font-weight:700;text-shadow:0 1px 4px #000;">${lbl}</span>
+          </button>`).join('')}
+      </div>
+
+      <div class="ed-zoom-controls" style="display:none;position:absolute;left:14px;bottom:22px;z-index:16;background:rgba(15,5,32,0.85);border:1px solid rgba(255,255,255,0.28);border-radius:20px;padding:4px 8px;gap:8px;align-items:center;">
+        <button class="t-chip" style="padding:3px 9px;" onclick="window.edZoomSelected('${kind}',-0.18)">➖</button>
+        <span style="font-size:10.5px;font-weight:800;color:#fde047;">Zoom</span>
+        <button class="t-chip" style="padding:3px 9px;" onclick="window.edZoomSelected('${kind}',0.18)">➕</button>
+      </div>
+
+      <div class="ed-draw-bar" style="display:none;position:absolute;left:12px;right:12px;bottom:22px;z-index:18;background:rgba(15,5,32,0.92);border:1px solid var(--gold);border-radius:18px;padding:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <div style="display:flex;gap:6px;">
+            ${['#ffffff', '#facc15', '#ec4899', '#ef4444', '#38bdf8', '#22c55e', '#000000'].map(col => `
+              <span onclick="window.edSetDrawColor('${kind}','${col}')" style="width:22px;height:22px;border-radius:50%;background:${col};border:2px solid #fff;cursor:pointer;"></span>`).join('')}
+          </div>
+          <div style="display:flex;gap:5px;">
+            <button class="t-chip" onclick="window.edUndoDraw('${kind}')">↩️</button>
+            <button class="t-chip" onclick="window.edClearDraw('${kind}')">🗑️</button>
+            <button class="gold-btn" style="width:auto;padding:5px 12px;font-size:11px;" onclick="window.edToggleDraw('${kind}',false)">✓ Done</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="ed-shutter-bar" style="position:absolute;left:12px;right:12px;bottom:18px;z-index:14;display:flex;flex-direction:column;align-items:center;gap:8px;">
+        <div style="display:flex;gap:8px;">
+          <button class="t-chip active" onclick="window.edOpenGalleryPick('${kind}')">📁 Gallery</button>
+          ${isReel ? `<button class="t-chip ed-mode-vid active" onclick="window.edSetCaptureMode('${kind}','video')">🎬 Video</button>` : ''}
+          ${isReel ? `<button class="t-chip ed-mode-pho" onclick="window.edSetCaptureMode('${kind}','photo')">📸 Photo</button>` : ''}
+          ${isReel ? `<button class="t-chip" onclick="window.edFlipCam('${kind}')">🔄 Flip</button>` : ''}
+        </div>
+        ${isReel ? `<button class="rec-btn ed-rec-btn" onclick="window.edShutter('${kind}')">REC</button>` : ''}
+      </div>
+
+      <div class="ed-sub-drawer" style="display:none;position:absolute;left:10px;right:10px;bottom:14px;z-index:20;background:rgba(18,6,38,0.95);border:1.5px solid #a855f7;border-radius:20px;padding:12px;backdrop-filter:blur(10px);"></div>
+    </div>`;
+  bindEditorTouchV2(kind);
+  return ov;
+}
+
+window.openVideoStudio = function (triggerGallery) {
+  pauseAllFeedVideos();
+  _ed.reel = createEditorState('reel');
+  const ov = buildProEditorDomV2('reel');
+  if (ov) ov.classList.add('active');
+  redrawEditorCanvas('reel'); renderEditorItems('reel');
+  if (triggerGallery) window.edOpenGalleryPick('reel');
+  else window.edStartCamera('reel');
+};
+
+window.openStoryStudio = function () {
+  pauseAllFeedVideos();
+  _ed.story = createEditorState('story');
+  const ov = buildProEditorDomV2('story');
+  if (ov) ov.classList.add('active');
+  redrawEditorCanvas('story'); renderEditorItems('story'); updateEditorMediaView('story');
+};
+
+window.edDeleteCurrentMedia = function (kind) {
+  const ed = getEd(kind);
+  stopEditorCamera(kind);
+  ed.mediaUrl = ''; ed.mediaType = ''; ed.mediaScale = 1; ed.trimStart = 0; ed.trimEnd = 0;
+  const ov = document.getElementById(kind === 'reel' ? 'overlay-video-studio' : 'overlay-story-studio');
+  const medV = ov?.querySelector('.ed-media-video'); if (medV) { medV.pause(); medV.src = ''; medV.style.display = 'none'; }
+  const medI = ov?.querySelector('.ed-media-img'); if (medI) { medI.src = ''; medI.style.display = 'none'; }
+  window.edCloseDrawer(kind);
+  updateEditorMediaView(kind);
+  showToast('🗑️ Photo/Video hata diya gaya! Ab naya chunein');
+};
+
+window.edOpenMore = function (kind) {
+  const ed = getEd(kind);
+  const isReel = kind === 'reel';
+  const trimRow = ed.mediaType === 'video'
+    ? `<button class="follow-btn" style="width:100%;padding:10px;background:#230c4a;margin-bottom:8px;" onclick="window.edOpenTrim('${kind}')">✂️ Trim Video (Time Cut)</button>` : '';
+  const delRow = ed.mediaUrl
+    ? `<button class="follow-btn" style="width:100%;padding:10px;background:rgba(239,68,68,0.22);border-color:#ef4444;color:#fca5a5;margin-bottom:8px;" onclick="window.edDeleteCurrentMedia('${kind}')">🗑️ Delete Photo / Video</button>` : '';
+  openSubDrawer(kind, `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+      <span style="font-size:14px;font-weight:800;">⋯ More Options</span>
+      <button class="icon-btn" style="width:28px;height:28px;" onclick="window.edCloseDrawer('${kind}')">✕</button>
+    </div>
+    <button class="follow-btn" style="width:100%;padding:10px;background:#230c4a;margin-bottom:8px;" onclick="window.edOpenGalleryPick('${kind}')">📁 Phone Gallery (Photo / Video)</button>
+    ${isReel ? `<button class="follow-btn" style="width:100%;padding:10px;background:#230c4a;margin-bottom:8px;" onclick="window.edCloseDrawer('${kind}');window.edStartCamera('${kind}')">📷 Open Camera / Re-Shoot</button>` : ''}
+    ${trimRow}
+    ${delRow}
+    <button class="follow-btn" style="width:100%;padding:10px;background:#230c4a;${isReel ? 'margin-bottom:0;' : 'margin-bottom:8px;'}" onclick="window.edCycleBg('${kind}')">🎨 Change Background Color</button>
+    ${!isReel ? `<button class="follow-btn" style="width:100%;padding:10px;background:#230c4a;" onclick="window.edTogglePrivacy('${kind}')">🔒 Story Privacy: ${esc(ed.privacy)}</button>` : ''}`);
+};
+
+// Single-Line Dual-Handle Trim Bar
+window.edOpenTrim = function (kind) {
+  const ed = getEd(kind);
+  const ov = document.getElementById(kind === 'reel' ? 'overlay-video-studio' : 'overlay-story-studio');
+  const medV = ov?.querySelector('.ed-media-video');
+  const dur = (medV && medV.duration && isFinite(medV.duration)) ? Math.max(2, Math.floor(medV.duration)) : 30;
+  if (!ed.trimEnd || ed.trimEnd > dur) ed.trimEnd = dur;
+  const sPct = (ed.trimStart / dur) * 100, ePct = (ed.trimEnd / dur) * 100;
+
+  openSubDrawer(kind, `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+      <span style="font-size:13.5px;font-weight:800;">✂️ Video Time Cut: <b id="ed-trim-readout" style="color:var(--gold);">${ed.trimStart}s – ${ed.trimEnd}s</b></span>
+      <button class="gold-btn" style="width:auto;padding:5px 12px;font-size:11.5px;" onclick="window.edCloseDrawer('${kind}');showToast('✂️ Video Time Cut Saved!')">✓ Save</button>
+    </div>
+    <div id="ed-dual-track" style="position:relative;height:34px;margin:8px 6px 4px;display:flex;align-items:center;touch-action:none;">
+      <div style="position:absolute;left:0;right:0;height:8px;border-radius:6px;background:#2e1065;border:1px solid rgba(168,85,247,0.45);"></div>
+      <div id="ed-dual-fill" style="position:absolute;left:${sPct}%;width:${Math.max(4, ePct - sPct)}%;height:8px;border-radius:6px;background:linear-gradient(90deg,#facc15,#ec4899);"></div>
+      <div id="ed-thumb-start" style="position:absolute;left:${sPct}%;transform:translateX(-50%);width:24px;height:24px;border-radius:50%;background:#facc15;border:2.5px solid #fff;box-shadow:0 2px 8px #000;cursor:grab;"></div>
+      <div id="ed-thumb-end" style="position:absolute;left:${ePct}%;transform:translateX(-50%);width:24px;height:24px;border-radius:50%;background:#ec4899;border:2.5px solid #fff;box-shadow:0 2px 8px #000;cursor:grab;"></div>
+    </div>
+    <div style="display:flex;justify-content:space-between;font-size:10.5px;color:#c4b5fd;margin-top:2px;"><span>0s (Start)</span><span>${dur}s (End)</span></div>`);
+
+  const track = document.getElementById('ed-dual-track');
+  const tStart = document.getElementById('ed-thumb-start');
+  const tEnd = document.getElementById('ed-thumb-end');
+  const fill = document.getElementById('ed-dual-fill');
+  const lbl = document.getElementById('ed-trim-readout');
+  let activeThumb = null;
+
+  const moveThumb = clientX => {
+    if (!activeThumb || !track) return;
+    const r = track.getBoundingClientRect();
+    const sec = Math.round(Math.max(0, Math.min(1, (clientX - r.left) / r.width)) * dur);
+    if (activeThumb === 'start') ed.trimStart = Math.min(sec, ed.trimEnd - 1);
+    else ed.trimEnd = Math.max(sec, ed.trimStart + 1);
+    const sp = (ed.trimStart / dur) * 100, ep = (ed.trimEnd / dur) * 100;
+    if (tStart) tStart.style.left = sp + '%';
+    if (tEnd) tEnd.style.left = ep + '%';
+    if (fill) { fill.style.left = sp + '%'; fill.style.width = Math.max(2, ep - sp) + '%'; }
+    if (lbl) lbl.textContent = `${ed.trimStart}s – ${ed.trimEnd}s`;
+    if (medV && activeThumb === 'start') medV.currentTime = ed.trimStart;
+  };
+  tStart?.addEventListener('touchstart', () => { activeThumb = 'start'; }, { passive: true });
+  tEnd?.addEventListener('touchstart', () => { activeThumb = 'end'; }, { passive: true });
+  tStart?.addEventListener('mousedown', () => { activeThumb = 'start'; });
+  tEnd?.addEventListener('mousedown', () => { activeThumb = 'end'; });
+  track?.addEventListener('touchmove', e => { if (activeThumb && e.touches[0]) { e.preventDefault(); moveThumb(e.touches[0].clientX); } }, { passive: false });
+  track?.addEventListener('touchend', () => { activeThumb = null; });
+  window.addEventListener('mousemove', e => { if (activeThumb) moveThumb(e.clientX); });
+  window.addEventListener('mouseup', () => { activeThumb = null; });
+};
+
+// Separate Caption & Post Page for Shoot & Edit ("Next ➤" -> Caption Page -> "Post Now")
+window.openReelCaptionPage = function () {
+  const ed = getEd('reel');
+  if (ed.recording) { showToast('⚠️ Pehle REC stop karein!'); return; }
+  if (!ed.mediaUrl && !ed.items.length && !ed.drawStrokes.length) {
+    showToast('⚠️ Pehle Photo, Video, Text, Sticker ya Draw add karein!'); return;
+  }
+  const ov = ensureOverlay('overlay-reel-caption', 52);
+  const preview = ed.mediaType === 'video' && ed.mediaUrl
+    ? `<video src="${ed.mediaUrl}" muted loop autoplay playsinline style="width:110px;height:150px;object-fit:cover;border-radius:14px;border:1.5px solid var(--gold);filter:${ed.filter || 'none'};"></video>`
+    : (ed.mediaUrl
+        ? `<img src="${ed.mediaUrl}" style="width:110px;height:150px;object-fit:cover;border-radius:14px;border:1.5px solid var(--gold);filter:${ed.filter || 'none'};" />`
+        : `<div style="width:110px;height:150px;border-radius:14px;border:1.5px solid var(--gold);background:linear-gradient(145deg,#3b0764,#831843);display:flex;align-items:center;justify-content:center;font-size:40px;">✨</div>`);
+
+  ov.innerHTML = `
+    <div class="top-header">
+      <div class="brand-row">
+        <button class="icon-btn" onclick="document.getElementById('overlay-reel-caption')?.classList.remove('active')">←</button>
+        <div class="brand-title"><span>New</span> <span class="nova">Post</span></div>
+      </div>
+    </div>
+    <div class="section-pad" style="flex:1;overflow-y:auto;">
+      <div class="card-box" style="display:flex;gap:12px;align-items:flex-start;">
+        ${preview}
+        <div style="flex:1;">
+          <div style="font-size:12px;font-weight:800;color:var(--gold);margin-bottom:6px;">📝 Write Caption</div>
+          <textarea class="input-field" id="reel-final-caption" rows="5" style="margin-bottom:0;" placeholder="Apna caption aur #hashtags likhein...">${esc(ed.caption || '')}</textarea>
+        </div>
+      </div>
+      <div class="card-box" style="font-size:12px;color:#d8b4fe;">🎵 <b>Music:</b> ${esc(ed.music)}</div>
+      <button class="gold-btn" id="reel-final-post-btn" style="font-size:15px;padding:14px;" onclick="window.confirmFinalReelPost()">🚀 Post Now</button>
+    </div>`;
+  ov.classList.add('active');
+  setTimeout(() => document.getElementById('reel-final-caption')?.focus(), 100);
+};
+
+window.confirmFinalReelPost = async function () {
+  const ed = getEd('reel');
+  ed.caption = (document.getElementById('reel-final-caption')?.value || '').trim();
+  const btn = document.getElementById('reel-final-post-btn');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Posting...'; }
+  await window.edPublish('reel');
+  document.getElementById('overlay-reel-caption')?.classList.remove('active');
+  if (btn) { btn.disabled = false; btn.textContent = '🚀 Post Now'; }
+};
+
+// Save trimStart & trimEnd in published Video overlays
+window.edPublish = async function (kind) {
+  const u = auth.currentUser;
+  if (!u) { showToast('⚠️ Pehle Login karein!'); return; }
+  const ed = getEd(kind);
+  if (ed.recording) { showToast('⚠️ Pehle REC stop karein!'); return; }
+  if (!ed.mediaUrl && !ed.items.length && !ed.drawStrokes.length && !ed.caption) {
+    showToast('⚠️ Pehle Photo, Video, Text, Sticker ya Draw add karein!'); return;
+  }
+  const ov = document.getElementById(kind === 'reel' ? 'overlay-video-studio' : 'overlay-story-studio');
+  const postBtn = ov?.querySelector('.gold-btn');
+  const origTxt = postBtn ? postBtn.textContent : 'Post';
+  if (postBtn) { postBtn.disabled = true; postBtn.textContent = '⏳ Posting...'; }
+  showToast('⏳ Cloud par upload ho raha hai...');
+
+  try {
+    let cloudUrl = '', finalType = ed.mediaType === 'video' ? 'video' : 'photo', overlaysData = null;
+    if (ed.mediaType === 'video' && ed.mediaUrl) {
+      cloudUrl = await uploadMediaCld(await (await fetch(ed.mediaUrl)).blob());
+      const dCvs = ov?.querySelector('.ed-draw-canvas');
+      overlaysData = {
+        items: ed.items,
+        drawDataUrl: (dCvs && ed.drawStrokes.length) ? dCvs.toDataURL('image/png') : '',
+        mediaScale: ed.mediaScale || 1,
+        trimStart: ed.trimStart || 0,
+        trimEnd: ed.trimEnd || 0
+      };
+    } else {
+      cloudUrl = await uploadMediaCld(await renderCompositePhotoBlob(kind));
+      finalType = 'photo';
+    }
+
+    const now = Date.now();
+    if (kind === 'reel') {
+      const cap = (ed.caption || '').trim() || (ed.items.find(x => x.kind === 'text')?.value) || '#TikkiNova';
+      await addDoc(collection(db, 'posts'), {
+        id: now, uid: u.uid, authorName: state.profile.name, authorHandle: state.profile.handle, authorDp: state.profile.dpUrl || '',
+        type: finalType, caption: cap, mediaUrl: cloudUrl, filter: finalType === 'video' ? (ed.filter || 'none') : 'none',
+        music: ed.music || 'Original Sound - Tikki Nova', overlays: overlaysData, emoji: finalType === 'photo' ? '📸' : '🎬',
+        likes: 0, likedBy: [], comments: 0, shares: 0, saves: 0, views: 1, createdAt: now
+      });
+      window.edClose('reel'); switchTab('reels'); showToast('🎉 Post Published!');
+    } else {
+      await addDoc(collection(db, 'stories'), {
+        id: now, uid: u.uid, authorName: state.profile.name, authorHandle: state.profile.handle, authorDp: state.profile.dpUrl || '',
+        mediaUrl: cloudUrl, mediaType: finalType === 'video' ? 'video' : 'image', filter: finalType === 'video' ? (ed.filter || 'none') : 'none',
+        music: ed.music || 'Tikki Nova Beat 🎶', privacy: ed.privacy || 'Public', overlays: overlaysData, emoji: '', text: '',
+        createdAt: now, expiresAt: now + 24 * 60 * 60 * 1000
+      });
+      window.edClose('story'); showToast('🎉 Story Posted (24h)!');
+    }
+  } catch (err) {
+    alert('Upload Error: ' + (err.message || err));
+  } finally {
+    if (postBtn) { postBtn.disabled = false; postBtn.textContent = origTxt; }
+  }
+};
+
+if (window._allCloudPosts && window._allCloudPosts.length && typeof window.renderCloudHomeAndReels === 'function') {
+  window.renderCloudHomeAndReels();
+}
