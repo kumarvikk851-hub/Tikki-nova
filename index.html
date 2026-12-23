@@ -282,6 +282,19 @@ width: 100%; max-width: 410px; height: 100vh; height: 100dvh; max-height: 850px;
       body { display: block; background: var(--bg-deep); }
       .app-shell { max-width: 100%; max-height: none; height: 100vh; height: 100dvh; border: none; box-shadow: none; border-radius: 0; }
     }
+    /* REELS FULLSCREEN (HIDE 5-BUTTON BOTTOM BAR) */
+    .app-shell:has(#screen-reels.active) .bottom-nav { display: none !important; }
+    #screen-reels.active { padding-bottom: 0 !important; }
+    #screen-reels .reels-right-rail { bottom: 24px !important; }
+    #screen-reels .reels-bottom-info { bottom: 24px !important; }
+    .tn-ptr-pill {
+      position: absolute; top: 58px; left: 50%; transform: translateX(-50%) translateY(-20px);
+      z-index: 99; background: linear-gradient(90deg,#9333ea,#ec4899); color: #fff;
+      border: 1.5px solid #facc15; padding: 6px 14px; border-radius: 20px;
+      font-size: 12px; font-weight: 800; opacity: 0; pointer-events: none;
+      transition: opacity 0.2s, transform 0.2s; box-shadow: 0 4px 16px rgba(0,0,0,0.5);
+    }
+    .tn-ptr-pill.show { opacity: 1; transform: translateX(-50%) translateY(0); }
   </style>
 </head>
 <body>
@@ -470,7 +483,7 @@ width: 100%; max-width: 410px; height: 100vh; height: 100dvh; max-height: 850px;
       </div>
     </div>
 
-    <div class="refer-banner" onclick="openReferModal()">
+<div class="refer-banner" style="display:none !important;" onclick="openReferModal()">
       <div class="refer-left"><span style="font-size:24px;">👑</span><div><div class="refer-title">Refer & Earn</div><div class="refer-sub">Invite Friends & Get 100 Coins › Convert & Withdraw</div></div></div>
       <button class="invite-btn">Invite Now ›</button>
     </div>
@@ -497,8 +510,11 @@ width: 100%; max-width: 410px; height: 100vh; height: 100dvh; max-height: 850px;
           </svg>
           <div class="brand-title" style="font-size:17px;"><span>Tikki</span> <span class="nova">Nova</span></div>
         </div>
-        <div class="coin-pill" onclick="openWallet('buy')">
-          <div class="coin-circle">₹</div><span class="coin-count" id="reels-coins">1,250</span><div class="coin-plus">+</div>
+<div style="display:flex;align-items:center;gap:8px;">
+          <div class="coin-pill" onclick="openWallet('buy')">
+            <div class="coin-circle">₹</div><span class="coin-count" id="reels-coins">1,250</span><div class="coin-plus">+</div>
+          </div>
+          <button class="icon-btn" style="background:rgba(0,0,0,0.65);" onclick="switchTab('home')">✕</button>
         </div>
       </div>
 
@@ -4209,6 +4225,9 @@ function addNotification(type, htmlText) {
       const followMeSet = new Set();
       const folCountMap = {};
       const ingCountMap = {};
+      window._publicProfilesMap = {};
+      _publicUsers.forEach(p => { if (p && p.uid) window._publicProfilesMap[p.uid] = p; });
+      window._myFollowsSet = iFollowSet;
 
       _followsDocs.forEach(f => {
         if (!f.fromUid || !f.toUid) return;
@@ -4347,7 +4366,37 @@ function addNotification(type, htmlText) {
       }).join('');
     };
 
-    window.toggleUserFollow = async function (targetUid) {
+window.toggleUserFollow = async function (targetUid) {
+      const myUid = auth.currentUser ? auth.currentUser.uid : '';
+      if (!myUid || !targetUid || targetUid === myUid) return;
+      const u = state.usersList.find(x => x.id === targetUid);
+      const alreadyFollowing = u
+        ? !!u.youFollow
+        : (window._myFollowsSet ? window._myFollowsSet.has(targetUid) : false);
+      const label = u ? u.handle : ((window._publicProfilesMap && window._publicProfilesMap[targetUid]?.handle) || 'Creator');
+      const fRef = doc(db, 'follows', myUid + '_' + targetUid);
+      try {
+        if (alreadyFollowing) {
+          await deleteDoc(fRef);
+          if (window._myFollowsSet) window._myFollowsSet.delete(targetUid);
+          if (u) u.youFollow = false;
+          showToast(`Unfollowed ${label}`);
+        } else {
+          await setDoc(fRef, { fromUid: myUid, toUid: targetUid, createdAt: Date.now() });
+          if (window._myFollowsSet) window._myFollowsSet.add(targetUid);
+          if (u) u.youFollow = true;
+          await addDoc(collection(db, 'notifications'), {
+            toUid: targetUid,
+            fromUid: myUid,
+            type: 'follow',
+            text: `➕ <b>${escapeHtml(state.profile.handle)}</b> ne aapko follow kiya`,
+            unread: true,
+            createdAt: Date.now()
+          }).catch(() => {});
+          showToast((u && u.followsYou) ? `🤝 Mutual Follow! Ab ${label} ko Message karein!` : `✓ Following ${label}`);
+        }
+      } catch (e) { showToast('⚠️ Follow error: ' + (e.message || e)); }
+    };
       const myUid = auth.currentUser ? auth.currentUser.uid : '';
       const u = state.usersList.find(x => x.id === targetUid);
       if (!myUid || !u) return;
@@ -5624,7 +5673,150 @@ window.saveCoinPurchaseToCloud = async function (coinsBought, inrPaid, paymentId
   const auth = getAuth(app);
   const db = getFirestore(app);
 
-  /* ================= 1. PULL-TO-REFRESH BAND ================= */
+/* ================= 1. PULL-TO-REFRESH (SIRF HOME AUR REELS PAR) ================= */
+  (function setupSmartPullToRefresh() {
+    const st = document.createElement('style');
+    st.textContent = `
+      html, body, .app-shell, .screen, .full-posts-scroller {
+        overscroll-behavior-y: none !important;
+        overscroll-behavior: none !important;
+      }
+    `;
+    document.head.appendChild(st);
+
+    let pill = document.getElementById('tn-ptr-pill');
+    if (!pill) {
+      pill = document.createElement('div');
+      pill.id = 'tn-ptr-pill';
+      pill.className = 'tn-ptr-pill';
+      pill.textContent = '🔄 Refreshing...';
+      document.querySelector('.app-shell')?.appendChild(pill);
+    }
+
+    function shuffleDifferentTop(arr) {
+      const prevTopId = window._allCloudPosts && window._allCloudPosts[0] ? window._allCloudPosts[0].id : null;
+      const copy = arr.slice();
+      for (let i = copy.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [copy[i], copy[j]] = [copy[j], copy[i]];
+      }
+      if (copy.length > 1 && prevTopId && copy[0].id === prevTopId) {
+        const swapIdx = 1 + Math.floor(Math.random() * (copy.length - 1));
+        [copy[0], copy[swapIdx]] = [copy[swapIdx], copy[0]];
+      }
+      return copy;
+    }
+
+    window.refreshFeedData = async function (mode) {
+      pill.textContent = mode === 'reels' ? '🔄 Loading New Reels...' : '🔄 Refreshing Feed...';
+      pill.classList.add('show');
+      try {
+        const [pSnap, sSnap] = await Promise.all([
+          getDocs(collection(db, 'posts')),
+          getDocs(collection(db, 'stories'))
+        ]);
+        const allPosts = [];
+        pSnap.forEach(d => { const dt = d.data(); allPosts.push({ ...dt, docId: d.id, id: Number(dt.id || dt.createdAt || Date.now()) }); });
+        const allStories = [];
+        sSnap.forEach(d => allStories.push({ ...d.data(), docId: d.id }));
+
+        window._allCloudPosts = shuffleDifferentTop(allPosts);
+        window._allCloudStories = allStories.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+
+        if (typeof window.renderCloudHomeAndReels === 'function') window.renderCloudHomeAndReels();
+
+        if (mode === 'reels') {
+          const rf = document.getElementById('reels-snap-feed');
+          if (rf) {
+            rf.scrollTo({ top: 0, behavior: 'auto' });
+            const firstVid = rf.querySelector('.full-post-slide video');
+            if (firstVid) { firstVid.muted = false; firstVid.play().catch(() => { firstVid.muted = true; firstVid.play().catch(() => {}); }); }
+          }
+          const fs = document.getElementById('full-posts-scroller');
+          if (fs && document.getElementById('overlay-profile-posts')?.classList.contains('active')) {
+            if (window._allCloudPosts.length && typeof window.openHomeFullScreenFeed === 'function') {
+              window.openHomeFullScreenFeed(window._allCloudPosts[0].id);
+            }
+          }
+          showToast('🎬 New Reels Loaded!');
+        } else {
+          const hs = document.getElementById('screen-home');
+          if (hs) hs.scrollTo({ top: 0, behavior: 'smooth' });
+          showToast('✨ Home Feed & Stories Refreshed!');
+        }
+      } catch {
+        showToast('⚠️ Refresh nahi ho paya');
+      } finally {
+        setTimeout(() => pill.classList.remove('show'), 750);
+      }
+    };
+
+    let startY = 0, pullMode = null, triggered = false;
+
+    function getActivePullContext() {
+      const anyModal = document.getElementById('modal-backdrop')?.classList.contains('active');
+      if (anyModal) return null;
+
+      const fsOverlay = document.getElementById('overlay-profile-posts');
+      if (fsOverlay && fsOverlay.classList.contains('active')) {
+        const sc = document.getElementById('full-posts-scroller');
+        if (sc && sc.scrollTop <= 2) return 'reels';
+        return null;
+      }
+
+      const otherOverlays = ['overlay-live', 'overlay-story', 'overlay-video-studio', 'overlay-story-studio', 'overlay-user-profile', 'overlay-follow-list', 'overlay-notifications', 'overlay-dm-chat', 'overlay-settings-page'];
+      if (otherOverlays.some(id => document.getElementById(id)?.classList.contains('active'))) return null;
+
+      const home = document.getElementById('screen-home');
+      if (home && home.classList.contains('active') && home.scrollTop <= 2) return 'home';
+
+      const reels = document.getElementById('screen-reels');
+      if (reels && reels.classList.contains('active')) {
+        const rf = document.getElementById('reels-snap-feed');
+        if (!rf || rf.scrollTop <= 2) return 'reels';
+      }
+      return null;
+    }
+
+    document.addEventListener('touchstart', e => {
+      triggered = false;
+      startY = (e.touches && e.touches[0]) ? e.touches[0].clientY : 0;
+      pullMode = getActivePullContext();
+    }, { passive: true });
+
+    document.addEventListener('touchmove', e => {
+      if (!e.touches || !e.touches[0]) return;
+      const dy = e.touches[0].clientY - startY;
+      if (dy <= 0) return;
+
+      if (pullMode) {
+        if (dy > 24 && dy < 75) {
+          pill.textContent = pullMode === 'reels' ? '⬇️ Pull to Refresh Reels' : '⬇️ Pull to Refresh Home';
+          pill.classList.add('show');
+        }
+        if (dy >= 75 && !triggered) {
+          triggered = true;
+          window.refreshFeedData(pullMode);
+        }
+      }
+
+      let el = e.target;
+      while (el && el !== document.body) {
+        const ov = getComputedStyle(el).overflowY;
+        if ((ov === 'auto' || ov === 'scroll') && el.scrollHeight > el.clientHeight + 2) {
+          if (el.scrollTop > 0) return;
+          break;
+        }
+        el = el.parentElement;
+      }
+      e.preventDefault();
+    }, { passive: false });
+
+    document.addEventListener('touchend', () => {
+      if (!triggered) pill.classList.remove('show');
+      pullMode = null;
+    }, { passive: true });
+  })();
   (function disablePullToRefresh() {
     const st = document.createElement('style');
     st.textContent = `
@@ -5656,7 +5848,54 @@ window.saveCoinPurchaseToCloud = async function (coinsBought, inrPaid, paymentId
     }, { passive: false });
   })();
 
-  /* ================= 2. DOUBLE-BACK-TO-EXIT ================= */
+ /* ================= 2. PHONE BACK BUTTON -> HOME PAGE ================= */
+  (function setupDoubleBackToExit() {
+    let lastBack = 0;
+    function handleAppBack() {
+      if (document.getElementById('modal-backdrop')?.classList.contains('active')) { closeModal(); return true; }
+      if (document.getElementById('overlay-profile-posts')?.classList.contains('active')) { closeFullPosts(); return true; }
+      if (document.getElementById('overlay-dm-chat')?.classList.contains('active')) { if (window.closeFullChatOverlay) closeFullChatOverlay(); return true; }
+      if (document.getElementById('overlay-follow-list')?.classList.contains('active')) { if (window.closeFollowListOverlay) closeFollowListOverlay(); return true; }
+      if (document.getElementById('overlay-user-profile')?.classList.contains('active')) { if (window.closeUserPublicProfile) closeUserPublicProfile(); return true; }
+      if (document.getElementById('overlay-notifications')?.classList.contains('active')) { if (window.closeNotificationsOverlay) closeNotificationsOverlay(); return true; }
+      if (document.getElementById('overlay-settings-page')?.classList.contains('active')) { if (window.closeUnifiedSettingsPage) closeUnifiedSettingsPage(); return true; }
+      if (document.getElementById('overlay-live')?.classList.contains('active')) { closeLiveScreen(); return true; }
+      if (document.getElementById('overlay-story')?.classList.contains('active')) { closeStoryScreen(); return true; }
+      if (document.getElementById('overlay-video-studio')?.classList.contains('active')) { closeVideoStudio(); return true; }
+      if (document.getElementById('overlay-story-studio')?.classList.contains('active')) { closeStoryStudio(); return true; }
+
+      const homeActive = document.getElementById('screen-home')?.classList.contains('active');
+      if (!homeActive) { switchTab('home'); return true; }
+
+      const now = Date.now();
+      if (now - lastBack < 2200) return false;
+      lastBack = now;
+      showToast('🔙 App band karne ke liye Back ek baar aur dabayein');
+      return true;
+    }
+
+    function armBackGuard() {
+      if (window._tnHistArmed) return;
+      window._tnHistArmed = true;
+      try { history.pushState({ tnGuard: 1 }, '', location.href); } catch {}
+    }
+    armBackGuard();
+    document.addEventListener('touchstart', armBackGuard, { once: true, passive: true });
+    document.addEventListener('click', armBackGuard, { once: true, passive: true });
+
+    window.addEventListener('popstate', () => {
+      if (handleAppBack()) {
+        try { history.pushState({ tnGuard: 1 }, '', location.href); } catch {}
+      }
+    });
+
+    document.addEventListener('DOMContentLoaded', () => {
+      const capApp = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App;
+      if (capApp && capApp.addListener) {
+        capApp.addListener('backButton', () => { if (!handleAppBack()) capApp.exitApp(); });
+      }
+    });
+  })();
   (function setupDoubleBackToExit() {
     let lastBack = 0;
     function handleAppBack() {
