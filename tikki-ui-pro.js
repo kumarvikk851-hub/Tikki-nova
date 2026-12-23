@@ -3614,3 +3614,752 @@ window.renderNotifications = function () {
       </div>`;
   }).join('');
 };
+/* ================= STEP 1 FIX: STORY OWNER VS VIEWER UI & PERMISSIONS ================= */
+(() => {
+  let _activeStoryForPerm = null;
+
+  function findStoryDoc(docId) {
+    return (window._allCloudStories || []).find(x => x.docId === docId) ||
+      (state.myStories || []).find(x => x.docId === docId) || null;
+  }
+
+  function renderCleanStoryViewer(s, idx, total, nextFnName) {
+    const myUid = auth.currentUser ? auth.currentUser.uid : '';
+    const isOwn = Boolean((s.uid && myUid && s.uid === myUid) || nextFnName === 'showMyStoryAt');
+    _activeStoryForPerm = s;
+
+    const liveBg = document.querySelector('#overlay-story .live-bg');
+    if (!liveBg) return;
+
+    let botWrap = document.getElementById('story-bottom-bar');
+    if (!botWrap) {
+      const kids = Array.from(liveBg.children).filter(el =>
+        el.id !== 'story-view-img' &&
+        el.id !== 'story-view-video' &&
+        el.id !== 'story-view-custom-layer'
+      );
+      botWrap = kids[kids.length - 1] || null;
+      if (botWrap) botWrap.id = 'story-bottom-bar';
+    }
+    if (botWrap) {
+      botWrap.style.position = 'relative';
+      botWrap.style.zIndex = '18';
+    }
+
+    if (!isOwn && s.docId && myUid) {
+      const viewers = Array.isArray(s.viewers) ? s.viewers : [];
+      if (!viewers.some(v => v.uid === myUid)) {
+        const entry = {
+          uid: myUid,
+          name: state.profile.name || 'User',
+          handle: state.profile.handle || '@TikkiUser',
+          dpUrl: (state.profile.dpUrl && state.profile.dpUrl.length < 35000) ? state.profile.dpUrl : '',
+          at: Date.now()
+        };
+        viewers.push(entry);
+        s.viewers = viewers;
+        updateDoc(doc(db, 'stories', s.docId), { viewers: arrayUnion(entry) }).catch(() => {});
+      }
+    }
+
+    const closeBtn = document.querySelector('#overlay-story button[onclick="closeStoryScreen()"]');
+    const hdrWrap = closeBtn?.closest('div[style*="z-index:5"]') || liveBg.children[2];
+    if (hdrWrap) {
+      hdrWrap.style.background = 'linear-gradient(180deg,rgba(0,0,0,0.82),rgba(0,0,0,0.28) 80%,transparent)';
+      hdrWrap.style.margin = '-12px -12px 0';
+      hdrWrap.style.padding = '22px 12px 10px';
+      hdrWrap.style.zIndex = '18';
+
+      const staticBar = hdrWrap.querySelector('div[style*="rgba(255,255,255,0.25)"]');
+      if (staticBar) staticBar.style.display = 'none';
+
+      const dpUrl = isOwn ? (state.profile.dpUrl || s.authorDp || '') : (s.authorDp || '');
+      const avBox = hdrWrap.querySelector('.mini-avatar');
+      if (avBox) {
+        if (dpUrl) {
+          avBox.style.backgroundImage = `url('${dpUrl}')`;
+          avBox.textContent = '';
+        } else {
+          avBox.style.backgroundImage = '';
+          avBox.textContent = '👤';
+        }
+        avBox.style.cursor = isOwn ? 'default' : 'pointer';
+        avBox.onclick = () => { if (!isOwn && s.uid) { closeStoryScreen(); openUserPublicProfile(s.uid); } };
+      }
+
+      const btnParent = closeBtn?.parentElement;
+      let threeDotBtn = document.getElementById('story-owner-3dot-btn');
+      if (!threeDotBtn && btnParent) {
+        threeDotBtn = document.createElement('button');
+        threeDotBtn.id = 'story-owner-3dot-btn';
+        threeDotBtn.className = 'icon-btn';
+        threeDotBtn.style.cssText = 'background:rgba(15,5,32,0.75);border:1px solid rgba(255,255,255,0.28);font-size:18px;font-weight:900;';
+        threeDotBtn.textContent = '⋮';
+        btnParent.appendChild(threeDotBtn);
+      }
+
+      if (isOwn) {
+        if (closeBtn) closeBtn.style.display = 'none';
+        if (threeDotBtn) {
+          threeDotBtn.style.display = 'flex';
+          threeDotBtn.onclick = () => window.openOwnStoryMenu(s.docId || '');
+        }
+      } else {
+        if (closeBtn) closeBtn.style.display = 'flex';
+        if (threeDotBtn) threeDotBtn.style.display = 'none';
+      }
+    }
+
+    const titleEl = document.getElementById('story-user-title');
+    if (titleEl) {
+      titleEl.textContent = isOwn
+        ? (total > 1 ? `My Story (${idx + 1}/${total})` : 'My Story')
+        : `${s.authorName || s.authorHandle || 'Creator'}${total > 1 ? ` (${idx + 1}/${total})` : ''}`;
+      titleEl.style.textShadow = '0 1px 4px #000';
+      titleEl.style.cursor = isOwn ? 'default' : 'pointer';
+      titleEl.onclick = () => { if (!isOwn && s.uid) { closeStoryScreen(); openUserPublicProfile(s.uid); } };
+    }
+
+    const subEl = document.getElementById('story-music-viewer');
+    if (subEl) {
+      subEl.textContent = isOwn
+        ? (state.profile.handle || s.authorHandle || '@MyID')
+        : `${s.authorHandle ? s.authorHandle + ' • ' : ''}🎵 ${s.music || 'Tikki Nova Beat'}`;
+      subEl.style.textShadow = '0 1px 4px #000';
+    }
+
+    const vImg = document.getElementById('story-view-img');
+    const vVid = document.getElementById('story-view-video');
+    const vEmoji = document.getElementById('story-view-emoji');
+    const vCap = document.getElementById('story-view-caption');
+
+    if (s.mediaType === 'video' && s.mediaUrl) {
+      vImg.style.display = 'none';
+      vVid.src = s.mediaUrl;
+      vVid.style.filter = s.filter || 'none';
+      const ts = Number(s.overlays?.trimStart || 0), te = Number(s.overlays?.trimEnd || 0);
+      vVid.ontimeupdate = (te > ts) ? () => { if (vVid.currentTime < ts || vVid.currentTime >= te) vVid.currentTime = ts; } : null;
+      vVid.style.display = 'block';
+      vVid.muted = false;
+      vVid.play().catch(() => { vVid.muted = true; vVid.play().catch(() => {}); });
+    } else if (s.mediaUrl) {
+      vVid.style.display = 'none';
+      vVid.pause();
+      vImg.src = s.mediaUrl;
+      vImg.style.filter = s.filter || 'none';
+      vImg.style.display = 'block';
+    } else {
+      vImg.style.display = 'none';
+      vVid.style.display = 'none';
+      vVid.pause();
+    }
+    if (vEmoji) vEmoji.style.display = 'none';
+    if (vCap) vCap.style.display = 'none';
+
+    let layer = document.getElementById('story-view-custom-layer');
+    if (!layer) {
+      layer = document.createElement('div');
+      layer.id = 'story-view-custom-layer';
+      layer.style.cssText = 'position:absolute;inset:0;z-index:4;pointer-events:none;';
+      liveBg.appendChild(layer);
+    }
+
+    const bars = Array.from({ length: total }, (_, i) =>
+      `<div style="flex:1;height:3px;border-radius:3px;background:${i <= idx ? 'linear-gradient(90deg,#facc15,#a855f7)' : 'rgba(255,255,255,0.32)'};"></div>`
+    ).join('');
+    const legacy = `${s.emoji ? `<div style="position:absolute;left:${(s.emojiPos || { x: 50 }).x}%;top:${(s.emojiPos || { y: 38 }).y}%;transform:translate(-50%,-50%);font-size:48px;">${esc(s.emoji)}</div>` : ''}${s.text ? `<div style="position:absolute;left:${(s.textPos || { x: 50 }).x}%;top:${(s.textPos || { y: 62 }).y}%;transform:translate(-50%,-50%);background:rgba(9,2,20,0.68);padding:8px 14px;border-radius:16px;font-size:15px;font-weight:800;text-align:center;max-width:85%;border:1px solid rgba(250,204,21,0.55);color:#fff;">${esc(s.text)}</div>` : ''}`;
+
+    layer.style.display = 'block';
+    layer.innerHTML = `
+      <div style="position:absolute;top:8px;left:12px;right:12px;display:flex;gap:4px;z-index:19;">${bars}</div>
+      ${renderOverlaysHtml(s.overlays)}${legacy}
+      <div style="position:absolute;top:52%;left:8px;right:8px;display:flex;justify-content:space-between;pointer-events:auto;">
+        <button class="icon-btn" style="background:rgba(0,0,0,0.55);" onclick="${nextFnName}(${idx - 1})">‹</button>
+        <button class="icon-btn" style="background:rgba(0,0,0,0.55);" onclick="${nextFnName}(${idx + 1})">›</button>
+      </div>`;
+
+    if (botWrap) {
+      const viewCnt = Array.isArray(s.viewers) ? s.viewers.length : 0;
+      const likedBy = Array.isArray(s.likedBy) ? s.likedBy : [];
+      const liked = Boolean(myUid && likedBy.includes(myUid));
+      const commCnt = Array.isArray(s.commentList) ? s.commentList.length : 0;
+      const sDocId = esc(s.docId || '');
+
+      if (isOwn) {
+        botWrap.innerHTML = `
+          <div style="display:flex;justify-content:flex-start;align-items:center;">
+            <button class="follow-btn" style="padding:9px 16px;font-size:12.5px;background:rgba(15,5,32,0.82);border:1px solid rgba(168,85,247,0.55);" onclick="openViewsDrawer()">👁️ ${viewCnt} View${viewCnt === 1 ? '' : 's'}</button>
+          </div>`;
+      } else {
+        botWrap.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+            <div style="display:flex;gap:8px;align-items:center;">
+              <button class="follow-btn" id="st-like-btn-${sDocId}" style="padding:8px 13px;background:${liked ? 'rgba(236,72,153,0.45)' : 'rgba(15,5,32,0.78)'};border-color:${liked ? '#ec4899' : 'rgba(255,255,255,0.28)'};" onclick="toggleStoryLike('${sDocId}')">${liked ? '❤️' : '🤍'} ${likedBy.length}</button>
+              <button class="follow-btn" id="st-comm-btn-${sDocId}" style="padding:8px 13px;background:rgba(15,5,32,0.78);" onclick="openStoryCommentsModal('${sDocId}')">💬 ${commCnt}</button>
+            </div>
+            <button class="send-gift-btn" onclick="openVideoGiftModal({uid:'${esc(s.uid || '')}',name:'${esc(s.authorName || 'Creator')}',handle:'${esc(s.authorHandle || '@Creator')}',dp:'${esc(s.authorDp || '')}',storyDocId:'${sDocId}'})">🎁 Gift</button>
+          </div>
+          <div class="live-input-row">
+            <input class="live-input" id="story-reply-inp" placeholder="Story par comment karein..." onkeydown="if(event.key==='Enter') submitStoryComment('${sDocId}')" />
+            <button class="icon-btn" onclick="submitStoryComment('${sDocId}')">➤</button>
+          </div>`;
+      }
+    }
+  }
+
+  const storyOv = document.getElementById('overlay-story');
+  if (storyOv && !storyOv.dataset.swipeCloseBound) {
+    storyOv.dataset.swipeCloseBound = '1';
+    let sy = 0;
+    storyOv.addEventListener('touchstart', e => {
+      if (e.touches && e.touches[0]) sy = e.touches[0].clientY;
+    }, { passive: true });
+    storyOv.addEventListener('touchend', e => {
+      if (!e.changedTouches || !e.changedTouches[0]) return;
+      if (e.changedTouches[0].clientY - sy > 110 && !document.getElementById('story-views-drawer')?.classList.contains('active')) {
+        closeStoryScreen();
+      }
+    }, { passive: true });
+  }
+
+  window.showMyStoryAt = function (idx) {
+    const list = state.myStories || [];
+    if (!list.length) { closeStoryScreen(); return; }
+    if (idx < 0) idx = 0;
+    if (idx >= list.length) { closeStoryScreen(); return; }
+    renderCleanStoryViewer(list[idx], idx, list.length, 'showMyStoryAt');
+  };
+
+  window.showOtherStoryAt = function (idx) {
+    const list = window._viewingOtherStories || [];
+    if (!list.length) { closeStoryScreen(); return; }
+    if (idx < 0) idx = 0;
+    if (idx >= list.length) { closeStoryScreen(); return; }
+    renderCleanStoryViewer(list[idx], idx, list.length, 'showOtherStoryAt');
+  };
+
+  window.openOwnStoryMenu = function (docId) {
+    const myUid = auth.currentUser ? auth.currentUser.uid : '';
+    const s = findStoryDoc(docId);
+    if (!myUid || !s || s.uid !== myUid) {
+      showToast('🚫 Sirf Story Owner yeh menu khol sakta hai!');
+      return;
+    }
+    document.getElementById('modal-backdrop').style.zIndex = '96';
+    document.getElementById('modal-content').innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+        <span style="font-size:15px;font-weight:800;">⋮ My Story Options</span>
+        <button class="icon-btn" onclick="closeModal()">✕</button>
+      </div>
+      <button class="primary-btn" style="background:#ef4444;margin-bottom:8px;" onclick="deleteOwnStory('${esc(docId)}')">🗑️ Delete My Story</button>
+      <button class="follow-btn" style="width:100%;padding:11px;font-size:13px;background:#230c4a;" onclick="closeModal();closeStoryScreen()">✕ Close Story</button>`;
+    document.getElementById('modal-backdrop').classList.add('active');
+  };
+
+  window.deleteOwnStory = async function (docId) {
+    closeModal();
+    const myUid = auth.currentUser ? auth.currentUser.uid : '';
+    const s = findStoryDoc(docId);
+    if (!docId || !myUid || !s || s.uid !== myUid) {
+      showToast('🚫 Sirf Story Owner apni story delete kar sakta hai!');
+      return;
+    }
+    try {
+      await deleteDoc(doc(db, 'stories', docId));
+      state.myStories = (state.myStories || []).filter(x => x.docId !== docId);
+      closeStoryScreen();
+      showToast('🗑️ Story delete ho gayi!');
+    } catch {
+      showToast('⚠️ Delete karne ki permission nahi hai');
+    }
+  };
+
+  window.openViewsDrawer = function () {
+    const myUid = auth.currentUser ? auth.currentUser.uid : '';
+    const s = _activeStoryForPerm;
+    if (!s || !myUid || s.uid !== myUid) {
+      showToast('🚫 Story Views sirf Story Owner dekh sakta hai!');
+      return;
+    }
+    const viewers = Array.isArray(s.viewers) ? s.viewers : [];
+    const cnt = viewers.length;
+    const title = document.getElementById('story-drawer-title');
+    if (title) title.textContent = `👁️ Story Views (${cnt})`;
+    const tView = document.getElementById('tab-viewers');
+    if (tView) tView.textContent = `Viewers (${cnt})`;
+    const tReact = document.getElementById('tab-reactions');
+    if (tReact) tReact.textContent = `Likes (${Array.isArray(s.likedBy) ? s.likedBy.length : 0})`;
+
+    const listBox = document.getElementById('story-viewers-list');
+    if (listBox) {
+      listBox.innerHTML = cnt
+        ? viewers.slice().reverse().map(v => {
+            const av = v.dpUrl ? `background-image:url('${v.dpUrl}');` : '';
+            const tm = v.at ? new Date(v.at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : '';
+            return `<div class="viewer-row"><div style="display:flex;gap:10px;align-items:center;cursor:pointer;" onclick="closeViewsDrawer();closeStoryScreen();openUserPublicProfile('${esc(v.uid)}')"><div class="mini-avatar" style="${av}">${v.dpUrl ? '' : '👤'}</div><div><b>${esc(v.handle || v.name || 'User')}</b><div style="font-size:11px;color:#c4b5fd;">Viewed ${tm}</div></div></div></div>`;
+          }).join('')
+        : '<div style="text-align:center;padding:24px;color:#c4b5fd;font-size:12px;">Abhi kisi ne aapki story nahi dekhi hai.</div>';
+    }
+    document.getElementById('story-views-drawer')?.classList.add('active');
+  };
+
+  const _origToggleStoryLike = window.toggleStoryLike;
+  window.toggleStoryLike = async function (docId) {
+    const myUid = auth.currentUser ? auth.currentUser.uid : '';
+    const s = findStoryDoc(docId);
+    if (!s || !myUid || s.uid === myUid) {
+      showToast('⚠️ Sirf Story Viewer hi story like kar sakta hai!');
+      return;
+    }
+    return _origToggleStoryLike ? _origToggleStoryLike(docId) : undefined;
+  };
+
+  const _origSubmitStoryComment = window.submitStoryComment;
+  window.submitStoryComment = async function (docId) {
+    const myUid = auth.currentUser ? auth.currentUser.uid : '';
+    const s = findStoryDoc(docId);
+    if (!s || !myUid) return;
+    const directInp = document.getElementById('story-reply-inp');
+    const isDirectStoryInput = Boolean(directInp && (document.activeElement === directInp || directInp.value.trim()));
+    if (s.uid === myUid && isDirectStoryInput) {
+      showToast('⚠️ Owner apni story par comment nahi kar sakta!');
+      return;
+    }
+    return _origSubmitStoryComment ? _origSubmitStoryComment(docId) : undefined;
+  };
+})();
+/* ================= STEP 2: STORY NOTIFICATIONS, INLINE REPLY, PROFILE & FOLLOW BACK ================= */
+(() => {
+  const _step2NotifMeta = {};
+  const _profilesMap = {};
+  let _myFollowingSetS2 = new Set();
+  let _followersOfMeSetS2 = new Set();
+  let _openInlineReplyId = null;
+  let _lastSelectedGiftId = 'heart';
+  let _s2Unsubs = [];
+
+  function findStoryByDocIdS2(docId) {
+    return (window._allCloudStories || []).find(x => x.docId === docId) ||
+      (state.myStories || []).find(x => x.docId === docId) || null;
+  }
+
+  function getNotifIcon(type) {
+    if (type === 'like') return '❤️';
+    if (type === 'comment') return '💬';
+    if (type === 'gift') return '🎁';
+    if (type === 'reply') return '↩️';
+    return '➕';
+  }
+
+  function resolveUserDisplay(uid, meta) {
+    const prof = _profilesMap[uid] || {};
+    const local = (state.usersList || []).find(x => x.id === uid) || {};
+    return {
+      handle: (meta && meta.fromHandle) || prof.handle || local.handle || '',
+      name: (meta && meta.fromName) || prof.name || local.name || 'User',
+      dp: (meta && meta.fromDp) || prof.dpUrl || local.dpUrl || ''
+    };
+  }
+
+  // 1. Story Like Notification (with DP & User ID)
+  window.toggleStoryLike = async function (docId) {
+    const myUid = auth.currentUser ? auth.currentUser.uid : '';
+    const s = findStoryByDocIdS2(docId);
+    if (!myUid || !s || !docId) return;
+    if (s.uid === myUid) {
+      showToast('⚠️ Sirf Story Viewer hi story like kar sakta hai!');
+      return;
+    }
+
+    const lb = Array.isArray(s.likedBy) ? [...s.likedBy] : [];
+    const already = lb.includes(myUid);
+    if (already) s.likedBy = lb.filter(x => x !== myUid);
+    else { lb.push(myUid); s.likedBy = lb; }
+
+    const btn = document.getElementById('st-like-btn-' + docId);
+    if (btn) {
+      btn.innerHTML = `${!already ? '❤️' : '🤍'} ${s.likedBy.length}`;
+      btn.style.background = !already ? 'rgba(236,72,153,0.45)' : 'rgba(15,5,32,0.78)';
+      btn.style.borderColor = !already ? '#ec4899' : 'rgba(255,255,255,0.28)';
+    }
+
+    const dpSmall = (state.profile.dpUrl && state.profile.dpUrl.length < 30000) ? state.profile.dpUrl : '';
+    try {
+      await updateDoc(doc(db, 'stories', docId), { likedBy: already ? arrayRemove(myUid) : arrayUnion(myUid) });
+      if (!already && s.uid && s.uid !== myUid) {
+        await addDoc(collection(db, 'notifications'), {
+          toUid: s.uid,
+          fromUid: myUid,
+          fromHandle: state.profile.handle || '@User',
+          fromName: state.profile.name || 'User',
+          fromDp: dpSmall,
+          storyDocId: docId,
+          storyAuthorUid: s.uid,
+          type: 'like',
+          text: `❤️ <b>${esc(state.profile.handle || '@User')}</b> ne aapki story like ki`,
+          unread: true,
+          createdAt: Date.now()
+        });
+      }
+    } catch {}
+  };
+
+  // 2. Story Comment & Reply Notification (Both Directions)
+  window.submitStoryComment = async function (docId) {
+    const myUid = auth.currentUser ? auth.currentUser.uid : '';
+    const s = findStoryByDocIdS2(docId);
+    if (!myUid || !docId) return;
+
+    const directInp = document.getElementById('story-reply-inp');
+    const modalInp = document.getElementById('st-modal-comm-inp');
+    const isDirect = Boolean(directInp && (document.activeElement === directInp || directInp.value.trim()));
+    if (s && s.uid === myUid && isDirect) {
+      showToast('⚠️ Owner apni story par comment nahi kar sakta!');
+      return;
+    }
+
+    const inp = (modalInp && modalInp.value.trim()) ? modalInp : directInp;
+    const txt = inp ? inp.value.trim() : '';
+    if (!txt) return;
+    inp.value = '';
+
+    const dpSmall = (state.profile.dpUrl && state.profile.dpUrl.length < 30000) ? state.profile.dpUrl : '';
+    const snap = await getDoc(doc(db, 'stories', docId)).catch(() => null);
+    if (!snap || !snap.exists()) return;
+    const sData = snap.data();
+    const list = Array.isArray(sData.commentList) ? [...sData.commentList] : [];
+
+    let commentId = 'sc_' + Date.now();
+    let replyToUid = '';
+
+    if (_storyReplyTarget && _storyReplyTarget.docId === docId) {
+      const tgt = list.find(c => c.id === _storyReplyTarget.cid);
+      if (tgt) {
+        if (!Array.isArray(tgt.replies)) tgt.replies = [];
+        tgt.replies.push({ uid: myUid, handle: state.profile.handle, text: txt, createdAt: Date.now() });
+        commentId = tgt.id;
+        replyToUid = tgt.uid || '';
+      }
+      _storyReplyTarget = null;
+      const rb = document.getElementById('st-reply-bar');
+      if (rb) rb.style.display = 'none';
+    } else {
+      list.push({
+        id: commentId, uid: myUid, handle: state.profile.handle, dp: dpSmall,
+        text: txt, likedBy: [], likesCount: 0, replies: [], createdAt: Date.now()
+      });
+    }
+
+    await updateDoc(doc(db, 'stories', docId), { commentList: list }).catch(() => {});
+    const cBtn = document.getElementById('st-comm-btn-' + docId);
+    if (cBtn) cBtn.textContent = `💬 ${list.length}`;
+
+    if (replyToUid && replyToUid !== myUid) {
+      await addDoc(collection(db, 'notifications'), {
+        toUid: replyToUid,
+        fromUid: myUid,
+        fromHandle: state.profile.handle || '@User',
+        fromName: state.profile.name || 'User',
+        fromDp: dpSmall,
+        storyDocId: docId,
+        storyAuthorUid: sData.uid || '',
+        commentId,
+        type: 'reply',
+        text: `↩️ <b>${esc(state.profile.handle || '@User')}</b> ne aapke story comment par reply kiya: "${esc(txt)}"`,
+        unread: true,
+        createdAt: Date.now()
+      }).catch(() => {});
+    } else if (sData.uid && sData.uid !== myUid) {
+      await addDoc(collection(db, 'notifications'), {
+        toUid: sData.uid,
+        fromUid: myUid,
+        fromHandle: state.profile.handle || '@User',
+        fromName: state.profile.name || 'User',
+        fromDp: dpSmall,
+        storyDocId: docId,
+        storyAuthorUid: sData.uid,
+        commentId,
+        commentText: txt,
+        type: 'comment',
+        text: `💬 <b>${esc(state.profile.handle || '@User')}</b> ne aapki story par comment kiya: "${esc(txt)}"`,
+        unread: true,
+        createdAt: Date.now()
+      }).catch(() => {});
+    }
+    showToast('💬 Sent!');
+  };
+
+  // 3. Story Gift Permission + Real-Time Gift Notification
+  const _origSelectStoreGift = window.selectStoreGift;
+  window.selectStoreGift = function (gid, contextType) {
+    _lastSelectedGiftId = gid;
+    return _origSelectStoreGift ? _origSelectStoreGift(gid, contextType) : undefined;
+  };
+
+  const _origOpenVideoGiftModal = window.openVideoGiftModal;
+  window.openVideoGiftModal = function (target) {
+    const myUid = auth.currentUser ? auth.currentUser.uid : '';
+    if (target && target.storyDocId && target.uid === myUid) {
+      showToast('⚠️ Sirf Story Viewer hi Gift bhej sakta hai!');
+      return;
+    }
+    window._activeStoryGiftTarget = (target && target.storyDocId) ? target : null;
+    return _origOpenVideoGiftModal ? _origOpenVideoGiftModal(target) : undefined;
+  };
+
+  const _origConfirmSendStoreGift = window.confirmSendStoreGift;
+  window.confirmSendStoreGift = async function (contextType) {
+    const u = auth.currentUser;
+    const beforeCoins = Number(state.coins || 0);
+    const storyTarget = contextType === 'video' ? window._activeStoryGiftTarget : null;
+    const gObj = (window.TIKKI_GIFTS || []).find(x => x.id === _lastSelectedGiftId) || (window.TIKKI_GIFTS || [])[0];
+
+    const res = _origConfirmSendStoreGift ? await _origConfirmSendStoreGift(contextType) : undefined;
+
+    if (u && storyTarget && storyTarget.storyDocId && storyTarget.uid && storyTarget.uid !== u.uid && gObj && state.coins < beforeCoins) {
+      const dpSmall = (state.profile.dpUrl && state.profile.dpUrl.length < 30000) ? state.profile.dpUrl : '';
+      addDoc(collection(db, 'notifications'), {
+        toUid: storyTarget.uid,
+        fromUid: u.uid,
+        fromHandle: state.profile.handle || '@User',
+        fromName: state.profile.name || 'User',
+        fromDp: dpSmall,
+        storyDocId: storyTarget.storyDocId,
+        storyAuthorUid: storyTarget.uid,
+        type: 'gift',
+        giftId: gObj.id,
+        giftName: gObj.name,
+        giftEmoji: gObj.emoji,
+        coins: gObj.cost,
+        text: `🎁 <b>${esc(state.profile.handle || '@User')}</b> ne aapki story par ${gObj.emoji} <b>${esc(gObj.name)}</b> (🪙 ${Number(gObj.cost).toLocaleString('en-IN')}) Gift bheja!`,
+        unread: true,
+        createdAt: Date.now()
+      }).catch(() => {});
+      window._activeStoryGiftTarget = null;
+    }
+    return res;
+  };
+
+  // 4. Notification se Direct Inline Reply
+  window.toggleNotifInlineReply = function (notifId) {
+    _openInlineReplyId = (_openInlineReplyId === notifId) ? null : notifId;
+    window.renderNotifications();
+    if (_openInlineReplyId) {
+      setTimeout(() => document.getElementById('notif-reply-inp-' + notifId)?.focus(), 60);
+    }
+  };
+
+  window.sendNotifInlineReply = async function (notifId) {
+    const inp = document.getElementById('notif-reply-inp-' + notifId);
+    const txt = inp ? inp.value.trim() : '';
+    const myUid = auth.currentUser ? auth.currentUser.uid : '';
+    const meta = _step2NotifMeta[notifId] || {};
+    if (!txt || !myUid) return;
+
+    const dpSmall = (state.profile.dpUrl && state.profile.dpUrl.length < 30000) ? state.profile.dpUrl : '';
+
+    if (meta.storyDocId) {
+      const snap = await getDoc(doc(db, 'stories', meta.storyDocId)).catch(() => null);
+      if (snap && snap.exists()) {
+        const list = Array.isArray(snap.data().commentList) ? [...snap.data().commentList] : [];
+        let tgt = meta.commentId ? list.find(c => c.id === meta.commentId) : null;
+        if (!tgt && meta.fromUid) {
+          tgt = list.slice().reverse().find(c => c.uid === meta.fromUid) || null;
+        }
+        if (tgt) {
+          if (!Array.isArray(tgt.replies)) tgt.replies = [];
+          tgt.replies.push({ uid: myUid, handle: state.profile.handle, text: txt, createdAt: Date.now() });
+        } else {
+          const uDisp = resolveUserDisplay(meta.fromUid, meta);
+          list.push({
+            id: 'sc_' + Date.now(), uid: myUid, handle: state.profile.handle, dp: dpSmall,
+            text: `${uDisp.handle ? uDisp.handle + ' ' : ''}${txt}`,
+            likedBy: [], likesCount: 0, replies: [], createdAt: Date.now()
+          });
+        }
+        await updateDoc(doc(db, 'stories', meta.storyDocId), { commentList: list }).catch(() => {});
+      }
+
+      if (meta.fromUid && meta.fromUid !== myUid) {
+        await addDoc(collection(db, 'notifications'), {
+          toUid: meta.fromUid,
+          fromUid: myUid,
+          fromHandle: state.profile.handle || '@User',
+          fromName: state.profile.name || 'User',
+          fromDp: dpSmall,
+          storyDocId: meta.storyDocId,
+          commentId: meta.commentId || '',
+          type: 'reply',
+          text: `↩️ <b>${esc(state.profile.handle || '@User')}</b> ne aapke comment par reply kiya: "${esc(txt)}"`,
+          unread: true,
+          createdAt: Date.now()
+        }).catch(() => {});
+      }
+    }
+
+    _openInlineReplyId = null;
+    if (typeof markOneNotifRead === 'function') markOneNotifRead(notifId);
+    window.renderNotifications();
+    showToast('↩️ Reply bhej diya gaya!');
+  };
+
+  window.notifFollowAction = async function (targetUid) {
+    if (!targetUid) return;
+    if (typeof window.toggleUserFollow === 'function') {
+      await window.toggleUserFollow(targetUid);
+    }
+    window.renderNotifications();
+  };
+
+  // 5. Upgraded Notifications Renderer (DP, User ID, Profile Open, Follow Back -> Following, Direct Reply, Gift Details)
+  window.renderNotifications = function () {
+    if (typeof window.updateNotifBadge === 'function') window.updateNotifBadge();
+    const box = document.getElementById('full-notif-list-box');
+    if (!box) return;
+    const list = state.notifications || [];
+    const myUid = auth.currentUser ? auth.currentUser.uid : '';
+
+    if (!list.length) {
+      box.innerHTML = '<div class="card-box" style="text-align:center;color:#c4b5fd;font-size:12.5px;margin-top:20px;">Abhi koi notification nahi hai. Jab koi aapki Story par Like, Comment ya Gift bhejega toh yahan turant dikhega!</div>';
+      return;
+    }
+
+    box.innerHTML = list.map(n => {
+      const meta = _step2NotifMeta[n.id] || {};
+      const fromUid = meta.fromUid || '';
+      const uInfo = resolveUserDisplay(fromUid, meta);
+      const icon = getNotifIcon(n.type || meta.type);
+
+      const dpHtml = fromUid
+        ? `<div style="position:relative;flex-shrink:0;cursor:pointer;" onclick="event.stopPropagation();markOneNotifRead('${esc(n.id)}');closeNotificationsOverlay();openUserPublicProfile('${esc(fromUid)}')">
+            <div class="mini-avatar" style="width:42px;height:42px;${uInfo.dp ? `background-image:url('${uInfo.dp}');` : ''}">${uInfo.dp ? '' : '👤'}</div>
+            <span style="position:absolute;bottom:-3px;right:-3px;width:18px;height:18px;border-radius:50%;background:#14072b;border:1.5px solid #a855f7;display:flex;align-items:center;justify-content:center;font-size:10px;">${icon}</span>
+           </div>`
+        : `<div class="notif-icon">${icon}</div>`;
+
+      const userIdTag = (fromUid && uInfo.handle)
+        ? `<span style="color:var(--gold);font-weight:800;font-size:12px;cursor:pointer;" onclick="event.stopPropagation();markOneNotifRead('${esc(n.id)}');closeNotificationsOverlay();openUserPublicProfile('${esc(fromUid)}')">${esc(uInfo.handle)}</span>`
+        : '';
+
+      let followBtnHtml = '';
+      if (fromUid && myUid && fromUid !== myUid) {
+        const iFollow = _myFollowingSetS2.has(fromUid);
+        const followsMe = _followersOfMeSetS2.has(fromUid);
+        if (iFollow) {
+          followBtnHtml = `<button class="follow-btn following" style="padding:4px 10px;font-size:10.5px;" onclick="event.stopPropagation();notifFollowAction('${esc(fromUid)}')">Following ✓</button>`;
+        } else if (followsMe) {
+          followBtnHtml = `<button class="follow-btn" style="padding:4px 10px;font-size:10.5px;background:linear-gradient(90deg,#facc15,#eab308);color:#2e1065;font-weight:800;" onclick="event.stopPropagation();notifFollowAction('${esc(fromUid)}')">+ Follow Back</button>`;
+        } else {
+          followBtnHtml = `<button class="follow-btn" style="padding:4px 10px;font-size:10.5px;" onclick="event.stopPropagation();notifFollowAction('${esc(fromUid)}')">+ Follow</button>`;
+        }
+      }
+
+      let replyBtnHtml = '';
+      if ((meta.type === 'comment' || n.type === 'comment') && meta.storyDocId) {
+        replyBtnHtml = `<button class="follow-btn" style="padding:4px 10px;font-size:10.5px;background:linear-gradient(90deg,#9333ea,#c026d3);" onclick="event.stopPropagation();toggleNotifInlineReply('${esc(n.id)}')">↩️ Reply</button>`;
+      } else if (meta.postDocId) {
+        replyBtnHtml = `<button class="follow-btn" style="padding:4px 10px;font-size:10.5px;background:linear-gradient(90deg,#9333ea,#c026d3);" onclick="event.stopPropagation();markOneNotifRead('${esc(n.id)}');openCloudPostComments('${esc(meta.postDocId)}')">💬 Reply</button>`;
+      }
+
+      const inlineReplyBox = (_openInlineReplyId === n.id)
+        ? `<div class="live-input-row" style="margin-top:8px;" onclick="event.stopPropagation()">
+            <input class="live-input" id="notif-reply-inp-${esc(n.id)}" style="padding:7px 11px;font-size:12px;" placeholder="${esc(uInfo.handle || 'User')} ko reply likhein..." onkeydown="if(event.key==='Enter') sendNotifInlineReply('${esc(n.id)}')" />
+            <button class="send-gift-btn" style="padding:7px 12px;font-size:11.5px;" onclick="sendNotifInlineReply('${esc(n.id)}')">Send ➤</button>
+           </div>`
+        : '';
+
+      const cardTap = fromUid
+        ? `markOneNotifRead('${esc(n.id)}');closeNotificationsOverlay();openUserPublicProfile('${esc(fromUid)}')`
+        : `markOneNotifRead('${esc(n.id)}')`;
+
+      return `
+        <div class="notif-card ${n.unread ? 'unread' : ''}" style="cursor:pointer;flex-direction:column;gap:0;" onclick="${cardTap}">
+          <div style="display:flex;align-items:flex-start;gap:10px;width:100%;">
+            ${dpHtml}
+            <div style="flex:1;min-width:0;">
+              ${userIdTag ? `<div style="margin-bottom:2px;">${userIdTag}</div>` : ''}
+              <div style="font-size:12.5px;line-height:1.4;color:#f3e8ff;">${n.text}</div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:7px;flex-wrap:wrap;">
+                <span style="font-size:10.5px;color:#a78bfa;">${esc(n.time || '')} ${n.unread ? '• <b style="color:var(--gold);">New</b>' : ''}</span>
+                <div style="display:flex;gap:5px;align-items:center;">${replyBtnHtml}${followBtnHtml}</div>
+              </div>
+            </div>
+          </div>
+          ${inlineReplyBox}
+        </div>`;
+    }).join('');
+  };
+
+  // 6. Real-Time Firestore Listeners (Notifications, Profiles, Follow / Follow Back)
+  onAuthStateChanged(auth, user => {
+    _s2Unsubs.forEach(fn => { try { fn(); } catch {} });
+    _s2Unsubs = [];
+    _myFollowingSetS2 = new Set();
+    _followersOfMeSetS2 = new Set();
+    if (!user) return;
+
+    _s2Unsubs.push(onSnapshot(collection(db, 'publicProfiles'), snap => {
+      snap.forEach(d => {
+        const p = d.data();
+        if (p && p.uid) _profilesMap[p.uid] = p;
+      });
+      if (document.getElementById('overlay-notifications')?.classList.contains('active')) {
+        window.renderNotifications();
+      }
+    }));
+
+    _s2Unsubs.push(onSnapshot(query(collection(db, 'follows'), where('fromUid', '==', user.uid)), snap => {
+      const next = new Set();
+      snap.forEach(d => { const x = d.data(); if (x.toUid) next.add(x.toUid); });
+      _myFollowingSetS2 = next;
+      if (document.getElementById('overlay-notifications')?.classList.contains('active')) {
+        window.renderNotifications();
+      }
+    }));
+
+    _s2Unsubs.push(onSnapshot(query(collection(db, 'follows'), where('toUid', '==', user.uid)), snap => {
+      const next = new Set();
+      snap.forEach(d => { const x = d.data(); if (x.fromUid) next.add(x.fromUid); });
+      _followersOfMeSetS2 = next;
+      if (document.getElementById('overlay-notifications')?.classList.contains('active')) {
+        window.renderNotifications();
+      }
+    }));
+
+    _s2Unsubs.push(onSnapshot(query(collection(db, 'notifications'), where('toUid', '==', user.uid)), snap => {
+      const rows = [];
+      snap.forEach(d => {
+        const nd = d.data();
+        _step2NotifMeta[d.id] = {
+          fromUid: nd.fromUid || '',
+          fromHandle: nd.fromHandle || '',
+          fromName: nd.fromName || '',
+          fromDp: nd.fromDp || '',
+          postDocId: nd.postDocId || '',
+          storyDocId: nd.storyDocId || '',
+          commentId: nd.commentId || '',
+          commentText: nd.commentText || '',
+          giftName: nd.giftName || '',
+          giftEmoji: nd.giftEmoji || '',
+          coins: nd.coins || 0,
+          type: nd.type || ''
+        };
+        const tm = nd.createdAt
+          ? new Date(nd.createdAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })
+          : '';
+        rows.push({
+          id: d.id,
+          type: nd.type,
+          icon: getNotifIcon(nd.type),
+          text: nd.text || '',
+          time: tm,
+          unread: !!nd.unread,
+          createdAt: nd.createdAt || 0
+        });
+      });
+      rows.sort((a, b) => b.createdAt - a.createdAt);
+      state.notifications = rows;
+      window.renderNotifications();
+    }));
+  });
+})();
