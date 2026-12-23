@@ -25,12 +25,14 @@ const db = getFirestore(app);
 let onlineHeartbeatTimer = null;
 let inviteUnsub = null;
 let pkChallengeUnsub = null;
+let pkOutgoingUnsub = null;
+let pkOutgoingTimer = null;
 let activePkUnsub = null;
 let activePkId = null;
+let pkFinishedHandled = false;
 let pkCountdownTimer = null;
 let pkGiftSide = 'left';
 let pkOpponentClient = null;
-let guestCoHostClient = null;
 let guestAudioTrack = null;
 let guestVideoTrack = null;
 let guestTabMode = 'followers';
@@ -148,7 +150,7 @@ async function renderInviteGuestList() {
           <button class="follow-btn" style="background:linear-gradient(90deg,#9333ea,#ec4899);" onclick="sendGuestInvite('${p.uid}','${esc(p.name || p.handle)}')">📞 Invite</button>
         </div>`;
     }).join('') : '<div style="text-align:center;padding:20px;color:#c4b5fd;font-size:12px;">Koi user profile nahi mila.</div>';
-  } catch (err) {
+  } catch {
     showToast('⚠️ List load error');
   }
 }
@@ -185,7 +187,7 @@ function showGuestInvitePopup(inv) {
       <div style="font-size:13px;color:#fde047;margin:6px 0 14px;"><b>${esc(inv.hostName)}</b> (${esc(inv.hostHandle)}) aapko apne LIVE mein Guest Video Call par bula rahe hain!</div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
         <button class="primary-btn" style="background:#ef4444;" onclick="respondGuestInvite('rejected')">❌ Reject</button>
-        <button class="gold-btn" style="background:linear-gradient(90deg,#22c55e,#16a34a);color:#fff;" onclick="respondGuestInvite('accepted','${esc(inv.hostUid)}','${esc(inv.channelName)}')">✅ Accept & Join</button>
+        <button class="gold-btn" style="background:linear-gradient(90deg,#22c55e,#16a34a);color:#fff;" onclick="respondGuestInvite('accepted','${esc(inv.hostUid)}','${esc(inv.channelName)}')">✅ Accept &amp; Join</button>
       </div>
     </div>`;
   document.getElementById('modal-backdrop').classList.add('active');
@@ -237,12 +239,79 @@ const _origCloseLiveForGuest = window.closeLiveScreen;
 window.closeLiveScreen = async function () {
   try { if (guestAudioTrack) { guestAudioTrack.stop(); guestAudioTrack.close(); guestAudioTrack = null; } } catch {}
   try { if (guestVideoTrack) { guestVideoTrack.stop(); guestVideoTrack.close(); guestVideoTrack = null; } } catch {}
+  const myUid = auth.currentUser?.uid;
+  if (activePkId && myUid && (window.tikkiLiveCtx?.hostUid === myUid)) {
+    updateDoc(doc(db, 'pkBattles', activePkId), { active: false }).catch(() => {});
+  }
   await stopPkSystem();
   if (_origCloseLiveForGuest) return _origCloseLiveForGuest();
 };
+/* ================= 3. REAL 2-PHONE PK BATTLE (PUBLIC TOP + FOLLOWING BOTTOM + CANCEL PK) ================= */
+function getRealLiveRooms(u) {
+  const now = Date.now();
+  return (window.tikkiLiveCtx?.rooms || []).filter(r =>
+    r.active === true &&
+    r.hostUid &&
+    r.hostUid !== u.uid &&
+    !(r.lastPing && (now - r.lastPing > 75000)) &&
+    !(typeof isUserBlocked === 'function' && isUserBlocked(r.hostUid))
+  );
+}
 
-/* ================= 3. REAL 2-PHONE PK BATTLE SYSTEM ================= */
-window.openPkChallengeModal = async function () {
+function renderPkListModal(title, subtitle, rooms, emptyMsg, pkMode) {
+  document.getElementById('modal-backdrop').style.zIndex = '95';
+  const rows = rooms.length ? rooms.map(r => {
+    const av = r.hostDp ? `background-image:url('${r.hostDp}');` : '';
+    const busy = !!r.activePkId;
+    return `
+      <div class="viewer-row">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <div class="mini-avatar" style="${av}">${r.hostDp ? '' : '🔴'}</div>
+          <div>
+            <b>${esc(r.hostName || 'Creator')}</b>
+            <div style="font-size:10.5px;color:#4ade80;">● LIVE Now • ${esc(r.hostHandle || '')}</div>
+            ${r.title ? `<div style="font-size:10px;color:#d8b4fe;">${esc(r.title)}</div>` : ''}
+          </div>
+        </div>
+        ${busy
+          ? `<span style="font-size:11px;color:#fde047;font-weight:700;">⚔️ In PK</span>`
+          : `<button class="follow-btn" style="background:linear-gradient(90deg,#ec4899,#9333ea);" onclick="sendRealPkChallenge('${r.hostUid}','${esc(r.hostName || 'Creator')}','${esc(r.hostHandle || '')}','${esc(r.channelName)}','${pkMode}')">⚔️ Challenge</button>`
+        }
+      </div>`;
+  }).join('') : `<div style="text-align:center;padding:24px;color:#c4b5fd;font-size:12px;">${emptyMsg}</div>`;
+
+  document.getElementById('modal-content').innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+      <span style="font-size:16px;font-weight:900;color:var(--gold);">${title}</span>
+      <button class="icon-btn" onclick="closeModal()">✕</button>
+    </div>
+    <div style="font-size:12px;color:#d8b4fe;margin-bottom:10px;">${subtitle}</div>
+    <div style="max-height:300px;overflow-y:auto;">${rows}</div>`;
+  document.getElementById('modal-backdrop').classList.add('active');
+}
+
+window.openPublicPkModal = async function () {
+  const u = auth.currentUser;
+  const ctx = window.tikkiLiveCtx || {};
+  if (!u || ctx.hostUid !== u.uid) {
+    showToast('⚠️ Sirf LIVE Host hi PK Battle start kar sakta hai');
+    return;
+  }
+  if (activePkId) {
+    showToast('⚔️ PK Battle pehle se chal raha hai!');
+    return;
+  }
+  const publicRooms = getRealLiveRooms(u).filter(r => !r.audience || r.audience === 'public');
+  renderPkListModal(
+    '🌍 Public LIVE PK Battle',
+    'Sabhi Public LIVE Creators — kisi ko bhi 2-min PK Challenge bhejein:',
+    publicRooms,
+    'Abhi koi aur Public Creator LIVE nahi hai.',
+    'public'
+  );
+};
+
+window.openFollowingPkModal = async function () {
   const u = auth.currentUser;
   const ctx = window.tikkiLiveCtx || {};
   if (!u || ctx.hostUid !== u.uid) {
@@ -254,37 +323,50 @@ window.openPkChallengeModal = async function () {
     return;
   }
 
-  const rooms = (ctx.rooms || []).filter(r => r.active && r.hostUid !== u.uid);
   document.getElementById('modal-backdrop').style.zIndex = '95';
-  const rows = rooms.length ? rooms.map(r => {
-    const av = r.hostDp ? `background-image:url('${r.hostDp}');` : '';
-    return `
-      <div class="viewer-row">
-        <div style="display:flex;align-items:center;gap:10px;">
-          <div class="mini-avatar" style="${av}">${r.hostDp ? '' : '🔴'}</div>
-          <div><b>${esc(r.hostName || 'Creator')}</b><div style="font-size:10.5px;color:#4ade80;">● LIVE Now • ${esc(r.hostHandle)}</div></div>
-        </div>
-        <button class="follow-btn" style="background:linear-gradient(90deg,#ec4899,#9333ea);" onclick="sendRealPkChallenge('${r.hostUid}','${esc(r.hostName || 'Creator')}','${esc(r.hostHandle || '')}','${esc(r.channelName)}')">⚔️ Challenge</button>
-      </div>`;
-  }).join('') : '<div style="text-align:center;padding:24px;color:#c4b5fd;font-size:12px;">Abhi koi doosra creator LIVE nahi hai.<br>Doosre phone par bhi LIVE aayein, phir real PK Challenge bhejein!</div>';
-
   document.getElementById('modal-content').innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-      <span style="font-size:16px;font-weight:900;color:var(--gold);">⚔️ Real LIVE PK Battle</span>
+      <span style="font-size:16px;font-weight:900;color:var(--gold);">👥 Following LIVE PK</span>
       <button class="icon-btn" onclick="closeModal()">✕</button>
     </div>
-    <div style="font-size:12px;color:#d8b4fe;margin-bottom:10px;">Kisi real LIVE Creator ko 2-minute PK Battle ke liye challenge karein:</div>
-    ${rows}`;
+    <div style="text-align:center;padding:24px;color:#c4b5fd;font-size:12px;">Following LIVE creators check ho rahe hain...</div>`;
   document.getElementById('modal-backdrop').classList.add('active');
+
+  try {
+    const folSnap = await getDocs(query(collection(db, 'follows'), where('fromUid', '==', u.uid)));
+    const followedUids = new Set();
+    folSnap.forEach(d => {
+      const x = d.data();
+      if (x.toUid) followedUids.add(x.toUid);
+    });
+    const followedLiveRooms = getRealLiveRooms(u).filter(r => followedUids.has(r.hostUid));
+    renderPkListModal(
+      '👥 Following LIVE PK',
+      'Sirf wahi creators jinhe aapne Follow kiya hai aur jo abhi LIVE hain:',
+      followedLiveRooms,
+      'Jinko aapne follow kiya hai unme se abhi koi LIVE nahi hai.',
+      'following'
+    );
+  } catch {
+    showToast('⚠️ Following list load error');
+    closeModal();
+  }
 };
 
-window.sendRealPkChallenge = async function (targetUid, targetName, targetHandle, targetChannel) {
+window.openPkChallengeModal = window.openPublicPkModal;
+
+window.sendRealPkChallenge = async function (targetUid, targetName, targetHandle, targetChannel, pkMode = 'public') {
   const u = auth.currentUser;
   const ctx = window.tikkiLiveCtx || {};
   const myRoom = ctx.room || {};
   if (!u || !myRoom.channelName) return;
-  closeModal();
 
+  const targetRoom = getRealLiveRooms(u).find(r => r.hostUid === targetUid);
+  if (!targetRoom) { showToast('⚠️ Yeh creator abhi LIVE nahi hai'); return; }
+  if (targetRoom.activePkId) { showToast('⚠️ Yeh creator abhi kisi aur PK me busy hai'); return; }
+
+  closeModal();
+  const reqAt = Date.now();
   await setDoc(doc(db, 'pkChallenges', targetUid), {
     fromUid: u.uid,
     fromName: state.profile.name || 'Host',
@@ -295,22 +377,57 @@ window.sendRealPkChallenge = async function (targetUid, targetName, targetHandle
     toName: targetName,
     toHandle: targetHandle,
     toChannel: targetChannel,
+    pkMode,
     status: 'pending',
-    createdAt: Date.now()
+    createdAt: reqAt
   });
-  showToast(`⚔️ ${targetName} ko PK Challenge bhej diya gaya!`);
+  showToast(`⚔️ ${targetName} ko PK Request bhej di gayi! Accept ka wait karein...`);
+
+  if (pkOutgoingUnsub) { try { pkOutgoingUnsub(); } catch {} pkOutgoingUnsub = null; }
+  clearTimeout(pkOutgoingTimer);
+  pkOutgoingUnsub = onSnapshot(doc(db, 'pkChallenges', targetUid), snap => {
+    if (!snap.exists()) return;
+    const ch = snap.data();
+    if (ch.fromUid !== u.uid || ch.createdAt !== reqAt) return;
+    if (ch.status === 'rejected' || ch.status === 'declined') {
+      showToast(`❌ ${targetName} ne aapki PK request Reject kar di`);
+      if (pkOutgoingUnsub) { try { pkOutgoingUnsub(); } catch {} pkOutgoingUnsub = null; }
+    } else if (ch.status === 'accepted') {
+      showToast(`✅ ${targetName} ne PK Accept kar li! PK LIVE shuru ho raha hai...`);
+      if (pkOutgoingUnsub) { try { pkOutgoingUnsub(); } catch {} pkOutgoingUnsub = null; }
+    }
+  });
+  pkOutgoingTimer = setTimeout(() => {
+    if (pkOutgoingUnsub) { try { pkOutgoingUnsub(); } catch {} pkOutgoingUnsub = null; }
+  }, 65000);
 };
 
+let _lastPkPromptAt = 0;
 function showIncomingPkChallenge(ch) {
+  const u = auth.currentUser;
+  const isLiveHost = u && window.tikkiLiveCtx?.hostUid === u.uid && document.getElementById('overlay-live')?.classList.contains('active');
+  if (!isLiveHost) return;
+  if (activePkId) return;
+  if (ch.createdAt && _lastPkPromptAt === ch.createdAt) return;
+  _lastPkPromptAt = ch.createdAt || Date.now();
+
+  if (typeof playNovaChime === 'function') playNovaChime([523.25, 659.25, 783.99], 0.35);
+
+  const av = ch.fromDp
+    ? `background-image:url('${ch.fromDp}');background-size:cover;background-position:center;`
+    : 'background:linear-gradient(135deg,#ec4899,#9333ea);';
+  const modeTag = ch.pkMode === 'following' ? '👥 Following PK Request' : '🌍 Public PK Request';
+
   document.getElementById('modal-backdrop').style.zIndex = '98';
   document.getElementById('modal-content').innerHTML = `
     <div style="text-align:center;padding:8px 0;">
-      <div style="font-size:44px;">⚔️</div>
-      <div style="font-size:17px;font-weight:900;color:var(--gold);">PK Battle Challenge!</div>
+      <div style="width:68px;height:68px;border-radius:50%;margin:0 auto 8px;border:3px solid #facc15;display:flex;align-items:center;justify-content:center;font-size:30px;${av}">${ch.fromDp ? '' : '⚔️'}</div>
+      <div style="font-size:11px;font-weight:800;color:#67e8f9;margin-bottom:4px;">${modeTag}</div>
+      <div style="font-size:17px;font-weight:900;color:var(--gold);">⚔️ PK Battle Request!</div>
       <div style="font-size:13px;color:#f3e8ff;margin:8px 0 14px;"><b>${esc(ch.fromName)}</b> (${esc(ch.fromHandle)}) aapko 2-minute LIVE PK Battle ke liye challenge kar rahe hain!</div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
-        <button class="primary-btn" style="background:#ef4444;" onclick="respondPkChallenge('declined')">❌ Decline</button>
-        <button class="gold-btn" onclick="respondPkChallenge('accepted')">⚔️ Accept PK</button>
+        <button class="primary-btn" style="background:#ef4444;" onclick="respondPkChallenge('rejected')">❌ Reject</button>
+        <button class="gold-btn" style="background:linear-gradient(90deg,#22c55e,#16a34a);color:#fff;" onclick="respondPkChallenge('accepted')">✅ Accept PK</button>
       </div>
     </div>`;
   document.getElementById('modal-backdrop').classList.add('active');
@@ -323,10 +440,13 @@ window.respondPkChallenge = async function (decision) {
   const chSnap = await getDoc(doc(db, 'pkChallenges', u.uid)).catch(() => null);
   const ch = chSnap && chSnap.exists() ? chSnap.data() : null;
   await updateDoc(doc(db, 'pkChallenges', u.uid), { status: decision }).catch(() => {});
-  if (decision !== 'accepted' || !ch) return;
+  if (decision !== 'accepted' || !ch) {
+    showToast('❌ PK Request Rejected');
+    return;
+  }
 
   const battleId = 'pk_' + Date.now();
-  const endsAt = Date.now() + 120000; // 2 Minutes PK
+  const endsAt = Date.now() + 120000;
   await setDoc(doc(db, 'pkBattles', battleId), {
     battleId,
     leftHostUid: ch.fromUid,
@@ -346,6 +466,7 @@ window.respondPkChallenge = async function (decision) {
   });
   await updateDoc(doc(db, 'liveRooms', ch.fromUid), { activePkId: battleId }).catch(() => {});
   await updateDoc(doc(db, 'liveRooms', u.uid), { activePkId: battleId }).catch(() => {});
+  attachPkBattle(battleId);
 };
 
 async function stopPkSystem() {
@@ -355,48 +476,101 @@ async function stopPkSystem() {
   const arena = document.getElementById('real-pk-arena');
   if (arena) arena.remove();
   const st = document.getElementById('agora-live-stage');
-  if (st) { st.style.width = '100%'; st.style.left = '0'; }
+  if (st) {
+    st.style.width = '100%';
+    st.style.left = '0';
+    st.style.right = '0';
+    st.style.top = '0';
+    st.style.bottom = '0';
+  }
   activePkId = null;
+  pkFinishedHandled = false;
 }
 
 async function attachPkBattle(battleId) {
   if (!battleId || activePkId === battleId) return;
   await stopPkSystem();
   activePkId = battleId;
-  pkGiftSide = 'left';
+  pkFinishedHandled = false;
+
+  const initSnap = await getDoc(doc(db, 'pkBattles', battleId)).catch(() => null);
+  if (!initSnap || !initSnap.exists()) { activePkId = null; return; }
+  const initPk = initSnap.data();
+  if (!initPk.active) { activePkId = null; return; }
+
+  const myHost = window.tikkiLiveCtx?.hostUid;
+  const isRightSide = myHost === initPk.rightHostUid;
+  pkGiftSide = isRightSide ? 'right' : 'left';
 
   const bg = document.querySelector('#overlay-live .live-bg');
+  const liveTop = bg?.querySelector('.live-top');
+  const topPx = liveTop ? Math.max(96, liveTop.offsetHeight + 12) : 115;
+  const botPx = 228;
+
   const st = document.getElementById('agora-live-stage');
-  if (st) { st.style.width = '50%'; st.style.left = '0'; }
+  if (st) {
+    st.style.top = (topPx + 42) + 'px';
+    st.style.bottom = botPx + 'px';
+    st.style.height = 'auto';
+    st.style.width = '50%';
+    st.style.left = isRightSide ? '50%' : '0';
+    st.style.right = 'auto';
+  }
 
   const arena = document.createElement('div');
   arena.id = 'real-pk-arena';
-  arena.style.cssText = 'position:absolute;left:0;right:0;top:88px;bottom:235px;z-index:3;display:flex;flex-direction:column;';
+  arena.style.cssText = `position:absolute;left:0;right:0;top:${topPx}px;bottom:${botPx}px;z-index:3;display:flex;flex-direction:column;`;
   arena.innerHTML = `
-    <div style="padding:6px 10px;background:rgba(9,2,20,0.85);border-top:1px solid #facc15;border-bottom:1px solid #facc15;">
-      <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;font-weight:900;margin-bottom:4px;">
-        <span style="color:#60a5fa;" id="rpk-left-txt">🪙 0</span>
-        <span style="background:#ef4444;padding:2px 10px;border-radius:12px;font-size:11px;">⚔️ PK • <span id="rpk-timer">02:00</span></span>
-        <span style="color:#f472b6;" id="rpk-right-txt">0 🪙</span>
+    <div style="height:42px;padding:4px 10px;background:rgba(9,2,20,0.88);border-top:1px solid #facc15;border-bottom:1px solid #facc15;box-sizing:border-box;">
+      <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;font-weight:900;margin-bottom:3px;">
+        <span style="color:#60a5fa;max-width:34%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" id="rpk-left-txt">${esc(initPk.leftName)} 🪙 0</span>
+        <span style="background:#ef4444;padding:1px 9px;border-radius:12px;font-size:10.5px;">⚔️ PK • <span id="rpk-timer">02:00</span></span>
+        <span style="color:#f472b6;max-width:34%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" id="rpk-right-txt">0 🪙 ${esc(initPk.rightName)}</span>
       </div>
-      <div style="height:10px;border-radius:8px;overflow:hidden;display:flex;background:#1e0536;border:1px solid rgba(255,255,255,0.3);">
+      <div style="height:9px;border-radius:8px;overflow:hidden;display:flex;background:#1e0536;border:1px solid rgba(255,255,255,0.3);">
         <div id="rpk-left-bar" style="width:50%;background:linear-gradient(90deg,#2563eb,#60a5fa);transition:width 0.3s;"></div>
         <div id="rpk-right-bar" style="width:50%;background:linear-gradient(90deg,#ec4899,#f43f5e);transition:width 0.3s;"></div>
       </div>
     </div>
     <div style="flex:1;display:flex;position:relative;">
-      <div onclick="setRealPkGiftSide('left')" style="flex:1;border-right:2px solid #facc15;display:flex;align-items:flex-end;justify-content:center;padding:8px;cursor:pointer;">
-        <span id="rpk-left-pill" style="background:rgba(0,0,0,0.7);padding:3px 8px;border-radius:10px;font-size:10px;font-weight:800;border:1px solid #60a5fa;">Left Gift ✓</span>
+      <div id="rpk-left-pane" onclick="setRealPkGiftSide('left')" style="flex:1;position:relative;border-right:2px solid #facc15;display:flex;align-items:flex-end;justify-content:center;padding:8px;cursor:pointer;overflow:hidden;${isRightSide ? 'background:#1a0736;' : 'background:transparent;'}">
+        ${isRightSide ? '<div id="rpk-opp-video" style="position:absolute;inset:0;z-index:1;"></div>' : ''}
+        <span id="rpk-left-pill" style="position:relative;z-index:3;background:rgba(0,0,0,0.72);padding:3px 8px;border-radius:10px;font-size:10px;font-weight:800;border:1px solid #60a5fa;">${!isRightSide ? 'Left Gift ✓' : 'Tap to Gift'}</span>
       </div>
-      <div style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:linear-gradient(135deg,#facc15,#ef4444);color:#fff;font-weight:900;font-size:12px;padding:6px 8px;border-radius:50%;border:2px solid #fff;z-index:5;">VS</div>
-      <div id="rpk-right-video-box" onclick="setRealPkGiftSide('right')" style="flex:1;position:relative;background:#1a0736;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;padding:8px;cursor:pointer;overflow:hidden;">
-        <span id="rpk-right-pill" style="position:relative;z-index:3;background:rgba(0,0,0,0.7);padding:3px 8px;border-radius:10px;font-size:10px;font-weight:800;border:1px solid rgba(255,255,255,0.4);">Right Gift</span>
+      <div style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:linear-gradient(135deg,#facc15,#ef4444);color:#fff;font-weight:900;font-size:12px;padding:6px 8px;border-radius:50%;border:2px solid #fff;z-index:5;pointer-events:none;">VS</div>
+      <div id="rpk-right-pane" onclick="setRealPkGiftSide('right')" style="flex:1;position:relative;display:flex;align-items:flex-end;justify-content:center;padding:8px;cursor:pointer;overflow:hidden;${!isRightSide ? 'background:#1a0736;' : 'background:transparent;'}">
+        ${!isRightSide ? '<div id="rpk-opp-video" style="position:absolute;inset:0;z-index:1;"></div>' : ''}
+        <span id="rpk-right-pill" style="position:relative;z-index:3;background:rgba(0,0,0,0.72);padding:3px 8px;border-radius:10px;font-size:10px;font-weight:800;border:1px solid #f472b6;">${isRightSide ? 'Right Gift ✓' : 'Tap to Gift'}</span>
       </div>
     </div>`;
   bg?.appendChild(arena);
 
-  let oppVideoJoined = false;
-  activePkUnsub = onSnapshot(doc(db, 'pkBattles', battleId), async snap => {
+  const curUid = auth.currentUser?.uid;
+  if (curUid && (curUid === initPk.leftHostUid || curUid === initPk.rightHostUid)) {
+    const cBtn = document.createElement('button');
+    cBtn.style.cssText = 'position:absolute;top:48px;left:50%;transform:translateX(-50%);z-index:7;background:rgba(239,68,68,0.88);color:#fff;border:1px solid #fca5a5;border-radius:14px;padding:3px 10px;font-size:10.5px;font-weight:800;cursor:pointer;';
+    cBtn.textContent = '✖ Cancel PK';
+    cBtn.onclick = () => window.cancelActivePkBattle();
+    arena.appendChild(cBtn);
+  }
+
+  const oppChannel = isRightSide ? initPk.leftChannel : initPk.rightChannel;
+  if (oppChannel && window.AgoraRTC) {
+    try {
+      const oppUid = Math.floor(100000 + Math.random() * 90000000);
+      const tok = await fetchAgoraTok(oppChannel, oppUid, 'audience');
+      pkOpponentClient = window.AgoraRTC.createClient({ mode: 'live', codec: 'vp8' });
+      await pkOpponentClient.setClientRole('audience');
+      pkOpponentClient.on('user-published', async (ru, mt) => {
+        await pkOpponentClient.subscribe(ru, mt);
+        if (mt === 'video' && ru.videoTrack) ru.videoTrack.play('rpk-opp-video');
+        if (mt === 'audio' && ru.audioTrack) ru.audioTrack.play();
+      });
+      await pkOpponentClient.join(tok.appId, oppChannel, tok.token, tok.uid || oppUid);
+    } catch {}
+  }
+
+  activePkUnsub = onSnapshot(doc(db, 'pkBattles', battleId), snap => {
     if (!snap.exists()) return;
     const pk = snap.data();
     const ls = pk.leftScore || 0, rs = pk.rightScore || 0;
@@ -407,24 +581,9 @@ async function attachPkBattle(battleId) {
     const lb = document.getElementById('rpk-left-bar'); if (lb) lb.style.width = pct + '%';
     const rb = document.getElementById('rpk-right-bar'); if (rb) rb.style.width = (100 - pct) + '%';
 
-    // Opponent camera side-by-side subscribe karein
-    if (!oppVideoJoined && window.AgoraRTC) {
-      oppVideoJoined = true;
-      const myHost = window.tikkiLiveCtx?.hostUid;
-      const oppChannel = myHost === pk.rightHostUid ? pk.leftChannel : pk.rightChannel;
-      if (oppChannel) {
-        try {
-          const tok = await fetchAgoraTok(oppChannel, Math.floor(100000 + Math.random() * 90000000), 'audience');
-          pkOpponentClient = window.AgoraRTC.createClient({ mode: 'live', codec: 'vp8' });
-          await pkOpponentClient.setClientRole('audience');
-          pkOpponentClient.on('user-published', async (ru, mt) => {
-            await pkOpponentClient.subscribe(ru, mt);
-            if (mt === 'video' && ru.videoTrack) ru.videoTrack.play('rpk-right-video-box');
-            if (mt === 'audio' && ru.audioTrack) ru.audioTrack.play();
-          });
-          await pkOpponentClient.join(tok.appId, oppChannel, tok.token, tok.uid);
-        } catch {}
-      }
+    if (!pk.active && !pkFinishedHandled) {
+      finishRealPkBattle(pk);
+      return;
     }
 
     clearInterval(pkCountdownTimer);
@@ -446,8 +605,9 @@ window.setRealPkGiftSide = function (side) {
   pkGiftSide = side;
   const lp = document.getElementById('rpk-left-pill');
   const rp = document.getElementById('rpk-right-pill');
-  if (lp) lp.textContent = side === 'left' ? 'Left Gift ✓' : 'Left Gift';
-  if (rp) rp.textContent = side === 'right' ? 'Right Gift ✓' : 'Right Gift';
+  if (lp) lp.textContent = side === 'left' ? 'Left Gift ✓' : 'Tap to Gift';
+  if (rp) rp.textContent = side === 'right' ? 'Right Gift ✓' : 'Tap to Gift';
+  showToast(side === 'left' ? '🎁 Left side par Gift jayega!' : '🎁 Right side par Gift jayega!');
 };
 
 window.onTikkiLiveGiftSent = async function (coins) {
@@ -456,24 +616,44 @@ window.onTikkiLiveGiftSent = async function (coins) {
   await updateDoc(doc(db, 'pkBattles', activePkId), { [field]: increment(coins) }).catch(() => {});
 };
 
-async function finishRealPkBattle(pk) {
-  if (!pk || !pk.active) return;
-  const ls = pk.leftScore || 0, rs = pk.rightScore || 0;
-  let winTitle = '🤝 PK Match Draw!', sub = `Score: ${ls} vs ${rs} 🪙`;
-  if (ls > rs) { winTitle = `🏆 ${pk.leftName} WINS!`; sub = `${ls} vs ${rs} 🪙`; }
-  else if (rs > ls) { winTitle = `🏆 ${pk.rightName} WINS!`; sub = `${rs} vs ${ls} 🪙`; }
+window.cancelActivePkBattle = async function () {
+  const u = auth.currentUser;
+  if (!u || !activePkId) return;
+  const bid = activePkId;
+  const snap = await getDoc(doc(db, 'pkBattles', bid)).catch(() => null);
+  const pk = snap && snap.exists() ? snap.data() : null;
+  await updateDoc(doc(db, 'pkBattles', bid), {
+    active: false,
+    cancelled: true,
+    cancelledByName: state.profile.name || state.profile.handle || 'Host'
+  }).catch(() => {});
+  if (pk) {
+    updateDoc(doc(db, 'liveRooms', pk.leftHostUid), { activePkId: null }).catch(() => {});
+    updateDoc(doc(db, 'liveRooms', pk.rightHostUid), { activePkId: null }).catch(() => {});
+  }
+};
 
+async function finishRealPkBattle(pk) {
+  if (!pk || pkFinishedHandled) return;
+  pkFinishedHandled = true;
   const myUid = auth.currentUser?.uid;
   if (myUid && (myUid === pk.leftHostUid || myUid === pk.rightHostUid)) {
     updateDoc(doc(db, 'pkBattles', pk.battleId), { active: false }).catch(() => {});
     updateDoc(doc(db, 'liveRooms', myUid), { activePkId: null }).catch(() => {});
   }
   await stopPkSystem();
+  if (pk.cancelled) {
+    showToast(`🏳️ ${pk.cancelledByName || 'Host'} ne PK Battle cancel kar diya`);
+    return;
+  }
+  const ls = pk.leftScore || 0, rs = pk.rightScore || 0;
+  let winTitle = '🤝 PK Match Draw!', sub = `Score: ${ls} vs ${rs} 🪙`;
+  if (ls > rs) { winTitle = `🏆 ${pk.leftName} WINS!`; sub = `${ls} vs ${rs} 🪙`; }
+  else if (rs > ls) { winTitle = `🏆 ${pk.rightName} WINS!`; sub = `${rs} vs ${ls} 🪙`; }
   if (typeof showPkCongratsScreen === 'function') showPkCongratsScreen(winTitle, sub, false);
   else showToast(winTitle);
 }
 
-// Watch activePkId on current room
 setInterval(() => {
   const room = window.tikkiLiveCtx?.room;
   const isLive = document.getElementById('overlay-live')?.classList.contains('active');
@@ -574,12 +754,11 @@ async function loadRankingData() {
           <span style="color:var(--gold);font-weight:900;font-size:13px;">🪙 ${item.coins.toLocaleString('en-IN')}</span>
         </div>`;
     }).join('');
-  } catch (err) {
+  } catch {
     box.innerHTML = `<div style="text-align:center;padding:20px;color:#fca5a5;font-size:12px;">Ranking load error</div>`;
   }
 }
 
-/* ================= REALTIME INVITE & PK LISTENERS ================= */
 onAuthStateChanged(auth, user => {
   if (inviteUnsub) { try { inviteUnsub(); } catch {} inviteUnsub = null; }
   if (pkChallengeUnsub) { try { pkChallengeUnsub(); } catch {} pkChallengeUnsub = null; }
