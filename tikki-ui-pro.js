@@ -6349,3 +6349,160 @@ window.renderNotifications = function () {
 
   setupBuyCoinsGrid13();
 })();
+/* ================= STEP 8: HYBRID WITHDRAWAL (OPTION A FULL DETAILS + OPTION B AUTO RAZORPAYX) ================= */
+(() => {
+  function readCurrentPayoutInputs() {
+    const method = state.withdrawMethod === 'bank' ? 'bank' : 'upi';
+    if (method === 'upi') {
+      return {
+        method: 'upi',
+        upiId: (document.getElementById('wd-upi-id')?.value || '').trim()
+      };
+    }
+    let bank = document.getElementById('wd-bank-name')?.value || '';
+    if (bank === 'OTHER') bank = (document.getElementById('wd-bank-other')?.value || '').trim();
+    return {
+      method: 'bank',
+      bankName: bank,
+      accName: (document.getElementById('wd-acc-name')?.value || '').trim(),
+      accNumber: (document.getElementById('wd-acc-no')?.value || '').trim(),
+      ifsc: (document.getElementById('wd-ifsc')?.value || '').trim().toUpperCase()
+    };
+  }
+
+  const _origReqSavePayout = window.requestSavePayoutOtp;
+  window.requestSavePayoutOtp = function (...args) {
+    state.kyc.pendingDetails = readCurrentPayoutInputs();
+    return _origReqSavePayout ? _origReqSavePayout.apply(this, args) : undefined;
+  };
+
+  const _origConfSavePayout = window.confirmSavePayoutOtp;
+  window.confirmSavePayoutOtp = async function (...args) {
+    const res = _origConfSavePayout ? await _origConfSavePayout.apply(this, args) : undefined;
+    if (state.kyc.payoutSaved && state.kyc.pendingDetails) {
+      state.kyc.payoutDetails = state.kyc.pendingDetails;
+      try { localStorage.setItem('tn_payout_details_' + (auth.currentUser?.uid || ''), JSON.stringify(state.kyc.payoutDetails)); } catch {}
+      if (auth.currentUser) {
+        updateDoc(doc(db, 'users', auth.currentUser.uid), {
+          'kyc.payoutDetails': state.kyc.payoutDetails
+        }).catch(() => {});
+      }
+    }
+    return res;
+  };
+
+  function getSavedPayoutDetails(uid) {
+    if (state.kyc.payoutDetails) return state.kyc.payoutDetails;
+    try {
+      const raw = JSON.parse(localStorage.getItem('tn_payout_details_' + uid) || 'null');
+      if (raw) { state.kyc.payoutDetails = raw; return raw; }
+    } catch {}
+    return null;
+  }
+
+  window.processWithdraw = async function () {
+    const u = auth.currentUser;
+    if (!u) { showToast('⚠️ Pehle Login karein!'); return; }
+    if (!state.kyc.verified || !state.kyc.payoutSaved) {
+      showToast('⚠️ Pehle KYC aur Bank/UPI verify karein!');
+      return;
+    }
+
+    const dAmt = parseInt(document.getElementById('wd-diamonds-amt')?.value || '0', 10);
+    if (isNaN(dAmt) || dAmt < 500) {
+      showToast('⚠️ Minimum 500 Diamonds se withdrawal shuru hota hai!');
+      return;
+    }
+    if (dAmt > state.diamonds) {
+      showToast('⚠️ Diamonds kam hain! Pehle Coins convert karein');
+      return;
+    }
+
+    const details = getSavedPayoutDetails(u.uid);
+    if (!details || (details.method === 'upi' && !details.upiId) || (details.method === 'bank' && !details.accNumber)) {
+      showToast('⚠️ Poora Bank/UPI save karne ke liye ek baar 🔒 Change dabakar verify karein');
+      return;
+    }
+
+    const rate = typeof DIAMOND_RATE_INR !== 'undefined' ? DIAMOND_RATE_INR : 1.5;
+    const inr = dAmt * rate;
+    const wdBtn = document.querySelector('#withdraw-action-area .primary-btn');
+    const origBtnTxt = wdBtn ? wdBtn.textContent : '💸 Withdraw Diamonds Now';
+    if (wdBtn) { wdBtn.disabled = true; wdBtn.textContent = '⏳ Processing Payout...'; }
+
+    try {
+      let mode = 'manual';
+      let status = 'pending';
+      let payoutId = '';
+      let autoNote = '';
+
+      // Option B: Backend Auto Payout (/api/payout) try karein
+      try {
+        const idToken = await u.getIdToken();
+        const apiRes = await fetch('/api/payout', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer ' + idToken
+          },
+          body: JSON.stringify({
+            diamonds: dAmt,
+            payoutLabel: state.kyc.payoutLabel,
+            payoutDetails: details,
+            kyc: { name: state.kyc.name, pan: state.kyc.pan, mobile: state.kyc.mobile }
+          })
+        });
+        if (apiRes.ok) {
+          const resData = await apiRes.json();
+          if (resData.mode === 'auto') {
+            mode = 'auto';
+            status = resData.status || 'processing';
+            payoutId = resData.payoutId || '';
+          } else {
+            autoNote = resData.note || '';
+          }
+        }
+      } catch {}
+
+      // Local balance update + Option A Firestore Record (Full Bank/UPI details ke saath)
+      state.diamonds -= dAmt;
+      updateAllCoinsUI();
+      if (mode === 'manual' && window.saveUserWalletToCloud) {
+        await window.saveUserWalletToCloud();
+      }
+
+      await addDoc(collection(db, 'withdrawals'), {
+        uid: u.uid,
+        handle: state.profile.handle || '@User',
+        diamonds: dAmt,
+        inrAmount: inr,
+        payoutLabel: state.kyc.payoutLabel,
+        payoutDetails: details,
+        kycName: state.kyc.name || '',
+        kycPan: state.kyc.pan || '',
+        kycMobile: state.kyc.mobile || '',
+        mode,
+        status,
+        payoutId,
+        note: autoNote,
+        createdAt: Date.now()
+      });
+
+      const histBox = document.getElementById('wd-history');
+      if (histBox) {
+        const tag = status === 'paid' ? 'Paid ✓' : (status === 'processing' ? 'Auto Processing ⚡' : 'Pending ⏳');
+        const col = status === 'paid' || status === 'processing' ? '#4ade80' : '#fde047';
+        histBox.innerHTML += `<div style="display:flex;justify-content:space-between;font-size:12px;color:#d8b4fe;margin-top:6px;"><span>${esc(state.kyc.payoutLabel)}</span><span style="color:${col};font-weight:700;">${dAmt} 💎 (₹${formatInr(inr)}) • ${tag}</span></div>`;
+      }
+
+      showToast(mode === 'auto'
+        ? `⚡ ₹${formatInr(inr)} Auto Payout shuru ho gaya!`
+        : `💸 ₹${formatInr(inr)} Withdrawal Request Saved! (Admin Payout Pending)`
+      );
+    } catch (err) {
+      alert('Withdraw Error: ' + (err.message || err));
+    } finally {
+      if (wdBtn) { wdBtn.disabled = false; wdBtn.textContent = origBtnTxt; }
+    }
+  };
+})();
