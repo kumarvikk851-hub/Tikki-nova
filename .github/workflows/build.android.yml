@@ -1,3 +1,4 @@
+
 name: Build Tikki Nova Android
 
 on:
@@ -36,8 +37,17 @@ jobs:
         run: |
           mkdir -p www
           cp index.html logo.png manifest.json sw.js www/
+          cp -f tikki-*.js www/ 2>/dev/null || true
           npm init -y
-          npm install @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor-community/admob@7 @capacitor-firebase/authentication@7
+          npm install @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor-community/admob@7 @capacitor-firebase/authentication@7 capacitor-plugin-cdv-purchase
+          cat << 'EOF' > play-billing-entry.js
+          import { CdvPurchase, store, ProductType, Platform } from 'capacitor-plugin-cdv-purchase';
+          window.CdvPurchase = CdvPurchase;
+          window.TikkiCdvStore = store;
+          window.TikkiProductType = ProductType;
+          window.TikkiPlatform = Platform;
+          EOF
+          npx --yes esbuild play-billing-entry.js --bundle --platform=browser --format=iife --outfile=www/play-billing.js
           cat << 'EOF' > capacitor.config.json
           {
             "appId": "com.tikkinova.app",
@@ -54,7 +64,7 @@ jobs:
           npx cap add android
           cp google-services.json android/app/google-services.json
 
-      - name: Configure AdMob, Google Auth, Permissions & App Icon
+      - name: Configure AdMob, Billing, Google Auth, Permissions & App Icon
         run: |
           python3 -m pip install pillow
           python3 - << 'EOF'
@@ -73,6 +83,7 @@ jobs:
               txt = f.read()
 
           perms = [
+              '<uses-permission android:name="com.android.vending.BILLING" />',
               '<uses-permission android:name="android.permission.CAMERA" />',
               '<uses-permission android:name="android.permission.RECORD_AUDIO" />',
               '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
@@ -119,14 +130,35 @@ jobs:
           echo "\`$SHA1\`" >> $GITHUB_STEP_SUMMARY
           echo "SHA1=$SHA1"
 
-      - name: Build Android APK
+      - name: Build Android APK & Play Store AAB
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug
+          ./gradlew bundleRelease
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > release.keystore
+            jarsigner -verbose -sigalg SHA256withRSA -digestalg SHA-256 \
+              -keystore release.keystore \
+              -storepass "$KEYSTORE_PASSWORD" \
+              -keypass "$KEY_PASSWORD" \
+              app/build/outputs/bundle/release/app-release.aab \
+              "$KEY_ALIAS"
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: TikkiNova-AdMob-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload Play Store AAB
+        uses: actions/upload-artifact@v4
+        with:
+          name: TikkiNova-PlayStore-AAB
+          path: android/app/build/outputs/bundle/release/app-release.aab
