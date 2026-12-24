@@ -6135,5 +6135,159 @@ window.saveCoinPurchaseToCloud = async function (coinsBought, inrPaid, paymentId
   setTimeout(applyReviewUI, 800);
 })();
 </script>
+<!-- === GOOGLE PLAY BILLING (LIBRARY 8.3) + PLAY STORE SAFE MODE === -->
+<script src="play-billing.js"></script>
+<script>
+(function initTikkiPlayBilling() {
+  var isNative = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
+  if (!isNative) return;
+
+  var rzpCss = document.getElementById('rzp-review-css');
+  if (rzpCss) rzpCss.remove();
+  var ls = document.getElementById('login-screen');
+  if (ls) ls.classList.remove('rzp-guest-hide');
+
+  function applyPlayStoreSafeUi() {
+    var wdTab = document.getElementById('wtab-withdraw');
+    if (wdTab) wdTab.style.display = 'none';
+    var wdPanel = document.getElementById('wallet-withdraw-panel');
+    if (wdPanel) wdPanel.style.display = 'none';
+    var refBan = document.querySelector('#screen-home .refer-banner');
+    if (refBan) refBan.style.display = 'none';
+    var upiGrid = document.querySelector('#wallet-buy-panel .upi-brand-grid');
+    if (upiGrid) upiGrid.style.display = 'none';
+    var buyBtn = document.getElementById('buy-upi-btn');
+    if (buyBtn && state && state.selectedPack) {
+      buyBtn.textContent = 'Buy ' + state.selectedPack.coins + ' Coins via Google Play (₹' + state.selectedPack.price + ')';
+    }
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', applyPlayStoreSafeUi);
+  else applyPlayStoreSafeUi();
+  setTimeout(applyPlayStoreSafeUi, 1000);
+
+  var origSelectPack = window.selectPack;
+  window.selectPack = function (el, c, p) {
+    if (typeof origSelectPack === 'function') origSelectPack(el, c, p);
+    var buyBtn = document.getElementById('buy-upi-btn');
+    if (buyBtn) buyBtn.textContent = 'Buy ' + c + ' Coins via Google Play (₹' + p + ')';
+  };
+
+  var PACKS = {
+    coins_100: { coins: 100, price: 10 },
+    coins_500: { coins: 500, price: 49 },
+    coins_1050: { coins: 1050, price: 99 },
+    coins_4350: { coins: 4350, price: 399 },
+    coins_6590: { coins: 6590, price: 599 },
+    coins_9190: { coins: 9190, price: 799 },
+    coins_11990: { coins: 11990, price: 999 },
+    coins_14990: { coins: 14990, price: 1199 },
+    coins_19490: { coins: 19490, price: 1499 },
+    coins_26990: { coins: 26990, price: 1999 },
+    coins_41990: { coins: 41990, price: 2999 },
+    coins_86990: { coins: 86990, price: 5999 },
+    coins_149990: { coins: 149990, price: 9999 }
+  };
+
+  var storeReady = false;
+  var processedTx = {};
+  try { processedTx = JSON.parse(localStorage.getItem('tn_gp_tx') || '{}'); } catch (e) {}
+
+  function markTxDone(txId) {
+    if (!txId) return;
+    processedTx[txId] = true;
+    try { localStorage.setItem('tn_gp_tx', JSON.stringify(processedTx)); } catch (e) {}
+  }
+
+  function setupGooglePlayStore() {
+    if (storeReady || !window.TikkiCdvStore || !window.TikkiProductType || !window.TikkiPlatform) return;
+    storeReady = true;
+    var store = window.TikkiCdvStore;
+    var ProductType = window.TikkiProductType;
+    var Platform = window.TikkiPlatform;
+
+    var items = Object.keys(PACKS).map(function (pid) {
+      return { id: pid, type: ProductType.CONSUMABLE, platform: Platform.GOOGLE_PLAY };
+    });
+    store.register(items);
+
+    store.when().approved(async function (transaction) {
+      try {
+        var txId = transaction.transactionId || ('gp_' + Date.now());
+        var pid = (transaction.products && transaction.products[0] && transaction.products[0].id) || '';
+        var pack = PACKS[pid];
+        if (pack && !processedTx[txId]) {
+          markTxDone(txId);
+          state.coins += pack.coins;
+          if (typeof updateAllCoinsUI === 'function') updateAllCoinsUI();
+          if (window.saveUserWalletToCloud) window.saveUserWalletToCloud();
+          if (window.saveCoinPurchaseToCloud) window.saveCoinPurchaseToCloud(pack.coins, pack.price, txId);
+          if (typeof showToast === 'function') showToast('✅ +' + pack.coins + ' Coins Added (Google Play)!');
+        }
+        await transaction.finish();
+      } catch (err) {
+        console.log('Play finish error:', err);
+      } finally {
+        var btn = document.getElementById('buy-upi-btn');
+        if (btn && state && state.selectedPack) {
+          btn.disabled = false;
+          btn.textContent = 'Buy ' + state.selectedPack.coins + ' Coins via Google Play (₹' + state.selectedPack.price + ')';
+        }
+      }
+    });
+
+    store.error(function (err) {
+      console.log('Play Billing Error:', err);
+      var btn = document.getElementById('buy-upi-btn');
+      if (btn && state && state.selectedPack) {
+        btn.disabled = false;
+        btn.textContent = 'Buy ' + state.selectedPack.coins + ' Coins via Google Play (₹' + state.selectedPack.price + ')';
+      }
+    });
+
+    store.initialize([Platform.GOOGLE_PLAY]);
+  }
+
+  document.addEventListener('deviceready', setupGooglePlayStore);
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', setupGooglePlayStore);
+  else setupGooglePlayStore();
+
+  window.processUpiPurchase = async function () {
+    setupGooglePlayStore();
+    if (!window.TikkiCdvStore) {
+      if (typeof showToast === 'function') showToast('⚠️ Google Play Billing load ho raha hai, 2 sec baad try karein');
+      return;
+    }
+    var store = window.TikkiCdvStore;
+    var coins = Number((state && state.selectedPack && state.selectedPack.coins) || 500);
+    var price = Number((state && state.selectedPack && state.selectedPack.price) || 49);
+    var pid = 'coins_' + coins;
+    var btn = document.getElementById('buy-upi-btn');
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Opening Google Play...'; }
+
+    try {
+      var product = store.get(pid);
+      var offer = product && product.getOffer ? product.getOffer() : null;
+      if (!offer) {
+        await store.update();
+        product = store.get(pid);
+        offer = product && product.getOffer ? product.getOffer() : null;
+      }
+      if (!offer) {
+        alert('Product "' + pid + '" abhi Google Play Console par active nahi hai. Pehle .aab Play Console par upload karke "' + pid + '" create karein.');
+        if (btn) { btn.disabled = false; btn.textContent = 'Buy ' + coins + ' Coins via Google Play (₹' + price + ')'; }
+        return;
+      }
+      var err = await offer.order();
+      if (err) {
+        if (typeof showToast === 'function') showToast(err.message || 'Payment cancelled');
+        if (btn) { btn.disabled = false; btn.textContent = 'Buy ' + coins + ' Coins via Google Play (₹' + price + ')'; }
+      }
+    } catch (e) {
+      alert('Google Play Billing Error: ' + (e && e.message ? e.message : e));
+      if (btn) { btn.disabled = false; btn.textContent = 'Buy ' + coins + ' Coins via Google Play (₹' + price + ')'; }
+    }
+  };
+})();
+</script>
 </body>
 </html>
