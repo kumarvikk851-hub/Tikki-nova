@@ -5309,7 +5309,7 @@ window.saveCoinPurchaseToCloud = async function (coinsBought, inrPaid, paymentId
       try {
         await AdMob.prepareInterstitial({
           adId: ADMOB_INTERSTITIAL_ID,
-          isTesting: true
+          isTesting: false
         });
         adReady = true;
       } catch (e) {
@@ -5338,7 +5338,7 @@ window.saveCoinPurchaseToCloud = async function (coinsBought, inrPaid, paymentId
       var AdMob = getAdMob();
       if (!AdMob) return;
       try {
-        await AdMob.initialize({ initializeForTesting: true });
+ await AdMob.initialize({ initializeForTesting: false });
         if (AdMob.addListener) {
           AdMob.addListener('interstitialAdDismissed', function () {
             loadNextInterstitial();
