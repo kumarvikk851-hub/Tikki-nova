@@ -1,0 +1,681 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tikki Nova - Live Admin Panel</title>
+  <style>
+    :root {
+      --bg: #0f0720;
+      --card: #1b1035;
+      --card2: #241645;
+      --border: rgba(255,255,255,0.12);
+      --gold: #f5b700;
+      --purple: #8b5cf6;
+      --green: #22c55e;
+      --red: #ef4444;
+      --blue: #3b82f6;
+      --text: #f8fafc;
+      --muted: #a79bc2;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding-bottom: 50px; }
+    .topbar {
+      position: sticky; top: 0; z-index: 20;
+      background: rgba(15,7,32,0.95); backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 16px; display: flex; justify-content: space-between; align-items: center;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 18px; color: var(--gold); }
+    .live-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--green); box-shadow: 0 0 8px var(--green); display: inline-block; }
+    .btn {
+      border: none; border-radius: 10px; padding: 10px 14px; font-weight: 700; cursor: pointer;
+      color: #fff; background: var(--purple); font-size: 13px; transition: 0.15s;
+    }
+    .btn:active { transform: scale(0.97); }
+    .btn-gold { background: var(--gold); color: #111; }
+    .btn-green { background: var(--green); color: #052e16; }
+    .btn-red { background: var(--red); }
+    .btn-blue { background: var(--blue); }
+    .btn-sm { padding: 6px 10px; font-size: 12px; border-radius: 8px; }
+    .container { max-width: 980px; margin: 0 auto; padding: 14px; }
+    .login-box {
+      max-width: 400px; margin: 70px auto; background: var(--card); border: 1px solid var(--border);
+      border-radius: 18px; padding: 26px; text-align: center;
+    }
+    .stats-grid {
+      display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-bottom: 14px;
+    }
+    @media (min-width: 640px) { .stats-grid { grid-template-columns: repeat(3, 1fr); } }
+    .stat-card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 12px;
+    }
+    .stat-label { font-size: 12px; color: var(--muted); }
+    .stat-val { font-size: 22px; font-weight: 800; margin-top: 4px; color: var(--gold); }
+    .tabs {
+      display: flex; gap: 8px; overflow-x: auto; padding-bottom: 8px; margin-bottom: 14px;
+    }
+    .tab-btn {
+      white-space: nowrap; border: 1px solid var(--border); background: var(--card);
+      color: var(--muted); padding: 9px 14px; border-radius: 999px; font-weight: 700; font-size: 13px; cursor: pointer;
+    }
+    .tab-btn.active { background: var(--gold); color: #111; border-color: var(--gold); }
+    .panel { display: none; }
+    .panel.active { display: block; }
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 16px;
+      padding: 14px; margin-bottom: 12px;
+    }
+    .card h3 { margin: 0 0 10px 0; font-size: 16px; color: var(--gold); }
+    .toggle-row {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 10px 0; border-bottom: 1px solid var(--border);
+    }
+    .toggle-row:last-child { border-bottom: none; }
+    .toggle-title { font-weight: 700; font-size: 14px; }
+    .toggle-sub { font-size: 12px; color: var(--muted); }
+    input[type="checkbox"].switch {
+      appearance: none; width: 48px; height: 26px; background: #3f3363; border-radius: 999px;
+      position: relative; cursor: pointer; outline: none; transition: 0.2s; flex-shrink: 0;
+    }
+    input[type="checkbox"].switch:checked { background: var(--green); }
+    input[type="checkbox"].switch::after {
+      content: ""; position: absolute; width: 20px; height: 20px; border-radius: 50%;
+      background: #fff; top: 3px; left: 3px; transition: 0.2s;
+    }
+    input[type="checkbox"].switch:checked::after { left: 25px; }
+    .field { margin-bottom: 10px; }
+    .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; font-weight: 600; }
+    .field input, .field textarea, .field select {
+      width: 100%; background: var(--card2); border: 1px solid var(--border); color: var(--text);
+      border-radius: 10px; padding: 10px; font-size: 14px; outline: none;
+    }
+    .item {
+      background: var(--card2); border: 1px solid var(--border); border-radius: 12px;
+      padding: 12px; margin-bottom: 10px;
+    }
+    .item-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; flex-wrap: wrap; }
+    .badge {
+      display: inline-block; padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 700;
+      background: rgba(139,92,246,0.25); color: #ddd6fe;
+    }
+    .badge-green { background: rgba(34,197,94,0.2); color: #86efac; }
+    .badge-red { background: rgba(239,68,68,0.2); color: #fca5a5; }
+    .badge-gold { background: rgba(245,183,0,0.2); color: #fde047; }
+    .actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+    .toast {
+      position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%);
+      background: #111827; border: 1px solid var(--gold); color: #fff;
+      padding: 10px 18px; border-radius: 999px; font-size: 13px; font-weight: 700;
+      z-index: 99; display: none; box-shadow: 0 8px 25px rgba(0,0,0,0.5);
+    }
+    .muted { color: var(--muted); font-size: 12px; }
+    .hide { display: none !important; }
+  </style>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="brand">
+    <span class="live-dot"></span> Tikki Nova Admin
+  </div>
+  <div id="admin-user-bar" class="hide" style="display:flex;align-items:center;gap:8px;">
+    <span id="admin-email-badge" class="muted"></span>
+    <button id="logout-btn" class="btn btn-red btn-sm">Logout</button>
+  </div>
+</div>
+
+<!-- LOGIN VIEW -->
+<div id="login-view" class="container">
+  <div class="login-box">
+    <h2 style="color:var(--gold);margin-top:0;">🔐 Admin Login</h2>
+    <p class="muted" style="margin-bottom:20px;">
+      Sirf authorized Admin Gmail (<b>officialtikkinova@gmail.com</b>) se hi yeh panel khulega.
+    </p>
+    <button id="google-login-btn" class="btn btn-gold" style="width:100%;font-size:15px;padding:12px;">
+      Sign in with Google
+    </button>
+    <p id="login-error" style="color:#fca5a5;font-size:13px;margin-top:14px;"></p>
+  </div>
+</div>
+
+<!-- DASHBOARD VIEW -->
+<div id="dashboard-view" class="container hide">
+
+  <!-- LIVE STATS -->
+  <div class="stats-grid">
+    <div class="stat-card">
+      <div class="stat-label">Total Users</div>
+      <div class="stat-val" id="stat-users">0</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">🟢 Online Now (Live)</div>
+      <div class="stat-val" id="stat-online" style="color:var(--green);">0</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">🎥 Live Rooms</div>
+      <div class="stat-val" id="stat-rooms">0</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">💸 Pending Withdrawals</div>
+      <div class="stat-val" id="stat-withdrawals" style="color:#fca5a5;">0</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">🪙 Coin Purchases</div>
+      <div class="stat-val" id="stat-purchases">0</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">🚨 Reports / Support</div>
+      <div class="stat-val" id="stat-reports">0</div>
+    </div>
+  </div>
+
+  <!-- TABS -->
+  <div class="tabs">
+    <button class="tab-btn active" data-tab="tab-control">🎛️ 1. App Control</button>
+    <button class="tab-btn" data-tab="tab-users">👥 2. Users</button>
+    <button class="tab-btn" data-tab="tab-payments">💰 2. Payments</button>
+    <button class="tab-btn" data-tab="tab-content">🎥 3. Live & Content</button>
+    <button class="tab-btn" data-tab="tab-support">📢 4. Notice & Support</button>
+  </div>
+
+  <!-- TAB 1: APP CONTROL -->
+  <div id="tab-control" class="panel active">
+    <div class="card">
+      <h3>⚡ Live App Toggles (1 Click Control)</h3>
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">Login Screen ON / OFF</div>
+          <div class="toggle-sub">OFF karne par app bina login ke khulega (Razorpay check ke liye)</div>
+        </div>
+        <input type="checkbox" id="cfg-loginEnabled" class="switch" checked />
+      </div>
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">Maintenance Mode</div>
+          <div class="toggle-sub">ON karne par users ko "App Under Maintenance" dikhega</div>
+        </div>
+        <input type="checkbox" id="cfg-maintenanceMode" class="switch" />
+      </div>
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">AdMob Ads ON / OFF</div>
+          <div class="toggle-sub">App ke andar ads dikhane ya band karne ke liye</div>
+        </div>
+        <input type="checkbox" id="cfg-adsEnabled" class="switch" checked />
+      </div>
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">Razorpay Payments ON / OFF</div>
+          <div class="toggle-sub">Coin purchase mein Razorpay option dikhana/chhupana</div>
+        </div>
+        <input type="checkbox" id="cfg-razorpayEnabled" class="switch" checked />
+      </div>
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">Force App Update</div>
+          <div class="toggle-sub">Purane version walon ko Play Store update popup dikhana</div>
+        </div>
+        <input type="checkbox" id="cfg-forceUpdate" class="switch" />
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>⚙️ Maintenance, Update & Pricing Settings</h3>
+      <div class="field">
+        <label>Maintenance Message</label>
+        <input type="text" id="cfg-maintenanceMessage" placeholder="App update ho raha hai, kuch der mein wapas aayein." />
+      </div>
+      <div class="field">
+        <label>Minimum App Version (e.g. 1.0.0)</label>
+        <input type="text" id="cfg-minVersion" placeholder="1.0.0" />
+      </div>
+      <div class="field">
+        <label>Play Store Update Link</label>
+        <input type="text" id="cfg-updateUrl" placeholder="https://play.google.com/store/apps/details?id=com.tikkinova.app" />
+      </div>
+      <div class="field">
+        <label>Live Offer / Coin Price Text (App Banner par dikhega)</label>
+        <input type="text" id="cfg-bannerText" placeholder="🔥 Special Offer: 100 Coins sirf ₹10 mein!" />
+      </div>
+      <button id="save-config-btn" class="btn btn-gold" style="width:100%;font-size:15px;">
+        🚀 Save & Push Live to All Users
+      </button>
+    </div>
+  </div>
+
+  <!-- TAB 2: USERS -->
+  <div id="tab-users" class="panel">
+    <div class="card">
+      <h3>👥 Live Users List</h3>
+      <div class="field">
+        <input type="text" id="user-search" placeholder="🔍 Name, Email, Phone ya UID search karein..." />
+      </div>
+      <div id="users-list"><p class="muted">Loading users...</p></div>
+    </div>
+  </div>
+
+  <!-- TAB 3: PAYMENTS & WITHDRAWALS -->
+  <div id="tab-payments" class="panel">
+    <div class="card">
+      <h3>💸 Withdrawals (Approve / Reject)</h3>
+      <div id="withdrawals-list"><p class="muted">Loading withdrawals...</p></div>
+    </div>
+    <div class="card">
+      <h3>🪙 Coin Purchases (Razorpay / Play Billing)</h3>
+      <div id="purchases-list"><p class="muted">Loading coin purchases...</p></div>
+    </div>
+  </div>
+
+  <!-- TAB 4: LIVE ROOMS & POSTS -->
+  <div id="tab-content" class="panel">
+    <div class="card">
+      <h3>🎥 Active Live Rooms</h3>
+      <div id="rooms-list"><p class="muted">Loading live rooms...</p></div>
+    </div>
+    <div class="card">
+      <h3>📝 Recent Posts (Moderation)</h3>
+      <div id="posts-list"><p class="muted">Loading posts...</p></div>
+    </div>
+  </div>
+
+  <!-- TAB 5: NOTICE, REPORTS & SUPPORT -->
+  <div id="tab-support" class="panel">
+    <div class="card">
+      <h3>📢 Live Global Notice (Sabhi Users ke liye Popup/Banner)</h3>
+      <div class="toggle-row" style="padding-top:0;">
+        <div>
+          <div class="toggle-title">Show Live Notice in App</div>
+          <div class="toggle-sub">ON karne par sabhi users ko yeh notice dikhega</div>
+        </div>
+        <input type="checkbox" id="cfg-liveNoticeActive" class="switch" />
+      </div>
+      <div class="field" style="margin-top:10px;">
+        <label>Notice Title</label>
+        <input type="text" id="cfg-liveNoticeTitle" placeholder="📢 Important Update" />
+      </div>
+      <div class="field">
+        <label>Notice Message</label>
+        <textarea id="cfg-liveNoticeMessage" rows="3" placeholder="Sabhi users ke liye zaroori soochna..."></textarea>
+      </div>
+      <button id="save-notice-btn" class="btn btn-gold" style="width:100%;">📢 Send Live Notice</button>
+    </div>
+
+    <div class="card">
+      <h3>📩 Send Direct Notification to 1 User</h3>
+      <div class="field">
+        <label>User UID</label>
+        <input type="text" id="notif-uid" placeholder="User ka UID paste karein" />
+      </div>
+      <div class="field">
+        <label>Message</label>
+        <input type="text" id="notif-msg" placeholder="Aapka withdrawal approve ho gaya hai!" />
+      </div>
+      <button id="send-notif-btn" class="btn btn-blue" style="width:100%;">Send Notification</button>
+    </div>
+
+    <div class="card">
+      <h3>🚨 User Reports & Support Tickets</h3>
+      <div id="reports-list"><p class="muted">Loading reports & tickets...</p></div>
+    </div>
+  </div>
+
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/13.3.0/firebase-app.js";
+  import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/13.3.0/firebase-auth.js";
+  import {
+    getFirestore, collection, doc, setDoc, updateDoc, deleteDoc, addDoc,
+    onSnapshot, query, orderBy, limit, serverTimestamp
+  } from "https://www.gstatic.com/firebasejs/13.3.0/firebase-firestore.js";
+
+  const ADMIN_EMAIL = "officialtikkinova@gmail.com";
+
+  const firebaseConfig = {
+    apiKey: "AIzaSyA6C4A2iLh7IxIZYJIL0NMr2TaCRCYllns",
+    authDomain: "tikki-87f96.firebaseapp.com",
+    projectId: "tikki-87f96",
+    storageBucket: "tikki-87f96.firebasestorage.app",
+    messagingSenderId: "261597745927",
+    appId: "1:261597745927:web:4d9fe602c90bcd90b72ba2",
+    measurementId: "G-BB3RPMYRV1"
+  };
+
+  const app = initializeApp(firebaseConfig);
+  const auth = getAuth(app);
+  const db = getFirestore(app);
+  const provider = new GoogleAuthProvider();
+
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const toast = (msg) => {
+    const t = $("toast");
+    t.textContent = msg;
+    t.style.display = "block";
+    clearTimeout(window._tt);
+    window._tt = setTimeout(() => t.style.display = "none", 2600);
+  };
+
+  // Tabs
+  document.querySelectorAll(".tab-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+      document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
+      btn.classList.add("active");
+      $(btn.dataset.tab).classList.add("active");
+    });
+  });
+
+  // Login / Logout
+  $("google-login-btn").addEventListener("click", async () => {
+    $("login-error").textContent = "";
+    try {
+      await signInWithPopup(auth, provider);
+    } catch (e) {
+      $("login-error").textContent = "Login Error: " + (e.message || e.code);
+    }
+  });
+  $("logout-btn").addEventListener("click", () => signOut(auth));
+
+  let unsubs = [];
+  let cachedUsers = [];
+  let cachedReports = [];
+  let cachedTickets = [];
+
+  function stopListeners() {
+    unsubs.forEach(u => { try { u(); } catch {} });
+    unsubs = [];
+  }
+
+  onAuthStateChanged(auth, async (user) => {
+    stopListeners();
+    if (!user) {
+      $("login-view").classList.remove("hide");
+      $("dashboard-view").classList.add("hide");
+      $("admin-user-bar").classList.add("hide");
+      return;
+    }
+    if ((user.email || "").toLowerCase() !== ADMIN_EMAIL) {
+      $("login-error").textContent = "❌ Access Denied (" + user.email + "). Sirf " + ADMIN_EMAIL + " allow hai!";
+      await signOut(auth);
+      return;
+    }
+    $("login-view").classList.add("hide");
+    $("dashboard-view").classList.remove("hide");
+    $("admin-user-bar").classList.remove("hide");
+    $("admin-email-badge").textContent = user.email;
+    startLiveAdmin();
+  });
+
+  function startLiveAdmin() {
+    // 1. Live Config Listener
+    unsubs.push(onSnapshot(doc(db, "app_config", "settings"), (snap) => {
+      if (!snap.exists()) return;
+      const d = snap.data();
+      $("cfg-loginEnabled").checked = d.loginEnabled !== false;
+      $("cfg-maintenanceMode").checked = d.maintenanceMode === true;
+      $("cfg-adsEnabled").checked = d.adsEnabled !== false;
+      $("cfg-razorpayEnabled").checked = d.razorpayEnabled !== false;
+      $("cfg-forceUpdate").checked = d.forceUpdate === true;
+      $("cfg-maintenanceMessage").value = d.maintenanceMessage || "";
+      $("cfg-minVersion").value = d.minVersion || "1.0.0";
+      $("cfg-updateUrl").value = d.updateUrl || "";
+      $("cfg-bannerText").value = d.bannerText || "";
+      $("cfg-liveNoticeActive").checked = d.liveNoticeActive === true;
+      $("cfg-liveNoticeTitle").value = d.liveNoticeTitle || "";
+      $("cfg-liveNoticeMessage").value = d.liveNoticeMessage || "";
+    }));
+
+    // 2. Live Users Listener
+    unsubs.push(onSnapshot(collection(db, "users"), (snap) => {
+      cachedUsers = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      const now = Date.now();
+      let onlineCount = 0;
+      cachedUsers.forEach(u => {
+        const ls = u.lastSeen?.toMillis ? u.lastSeen.toMillis() : (typeof u.lastSeen === "number" ? u.lastSeen : 0);
+        if (u.isOnline === true || (ls && now - ls < 180000)) onlineCount++;
+      });
+      $("stat-users").textContent = cachedUsers.length;
+      $("stat-online").textContent = onlineCount;
+      renderUsers();
+    }));
+
+    // 3. Live Withdrawals Listener
+    unsubs.push(onSnapshot(collection(db, "withdrawals"), (snap) => {
+      const list = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+      $("stat-withdrawals").textContent = list.filter(x => !x.status || x.status === "pending").length;
+      $("withdrawals-list").innerHTML = list.length ? list.map(w => `
+        <div class="item">
+          <div class="item-head">
+            <div>
+              <b>₹${esc(w.amount || w.rupees || 0)}</b> • <span class="muted">UID: ${esc(w.uid || w.id)}</span><br/>
+              <span class="muted">UPI/Detail: ${esc(w.upiId || w.upi || w.account || "-")}</span>
+            </div>
+            <span class="badge ${w.status === 'approved' ? 'badge-green' : w.status === 'rejected' ? 'badge-red' : 'badge-gold'}">
+              ${esc(w.status || 'pending')}
+            </span>
+          </div>
+          <div class="actions">
+            <button class="btn btn-green btn-sm" onclick="adminAct.setWithdraw('${esc(w.id)}','approved')">✅ Approve</button>
+            <button class="btn btn-red btn-sm" onclick="adminAct.setWithdraw('${esc(w.id)}','rejected')">❌ Reject</button>
+          </div>
+        </div>
+      `).join("") : '<p class="muted">Koi withdrawal request nahi hai.</p>';
+    }));
+
+    // 4. Live Coin Purchases
+    unsubs.push(onSnapshot(collection(db, "coinPurchases"), (snap) => {
+      const list = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+      $("stat-purchases").textContent = list.length;
+      $("purchases-list").innerHTML = list.length ? list.slice(0, 40).map(p => `
+        <div class="item">
+          <div class="item-head">
+            <div>
+              <b>🪙 ${esc(p.coins || 0)} Coins (₹${esc(p.amount || p.price || 0)})</b><br/>
+              <span class="muted">UID: ${esc(p.uid || "-")} | PayID: ${esc(p.paymentId || p.orderId || p.id)}</span>
+            </div>
+            <span class="badge badge-green">${esc(p.status || 'paid')}</span>
+          </div>
+        </div>
+      `).join("") : '<p class="muted">Abhi koi coin purchase nahi hai.</p>';
+    }));
+
+    // 5. Live Rooms
+    unsubs.push(onSnapshot(collection(db, "liveRooms"), (snap) => {
+      const rooms = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      $("stat-rooms").textContent = rooms.length;
+      $("rooms-list").innerHTML = rooms.length ? rooms.map(r => `
+        <div class="item">
+          <div class="item-head">
+            <div>
+              <b>🎥 ${esc(r.title || r.hostName || r.name || 'Live Room')}</b><br/>
+              <span class="muted">Room ID: ${esc(r.id)} | Viewers: ${esc(r.viewersCount || (r.viewers ? r.viewers.length : 0))}</span>
+            </div>
+            <button class="btn btn-red btn-sm" onclick="adminAct.endRoom('${esc(r.id)}')">🛑 End Room</button>
+          </div>
+        </div>
+      `).join("") : '<p class="muted">Abhi koi live room nahi chal raha.</p>';
+    }));
+
+    // 6. Recent Posts
+    unsubs.push(onSnapshot(query(collection(db, "posts"), limit(25)), (snap) => {
+      const posts = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      $("posts-list").innerHTML = posts.length ? posts.map(p => `
+        <div class="item">
+          <div class="item-head">
+            <div>
+              <b>${esc(p.authorName || p.name || p.uid || 'User')}</b><br/>
+              <span class="muted">${esc((p.caption || p.text || '').slice(0, 120))}</span>
+            </div>
+            <button class="btn btn-red btn-sm" onclick="adminAct.delPost('${esc(p.id)}')">🗑️ Delete</button>
+          </div>
+        </div>
+      `).join("") : '<p class="muted">Koi post nahi mila.</p>';
+    }));
+
+    // 7. Reports + Support Tickets
+    unsubs.push(onSnapshot(collection(db, "reports"), (snap) => {
+      cachedReports = snap.docs.map(d => ({ id: d.id, _col: "reports", ...d.data() }));
+      renderReports();
+    }));
+    unsubs.push(onSnapshot(collection(db, "support_tickets"), (snap) => {
+      cachedTickets = snap.docs.map(d => ({ id: d.id, _col: "support_tickets", ...d.data() }));
+      renderReports();
+    }));
+  }
+
+  function renderUsers() {
+    const qText = ($("user-search").value || "").toLowerCase().trim();
+    const now = Date.now();
+    const filtered = cachedUsers.filter(u => {
+      if (!qText) return true;
+      return [u.id, u.name, u.displayName, u.username, u.email, u.phone, u.mobile]
+        .some(v => String(v || "").toLowerCase().includes(qText));
+    });
+    $("users-list").innerHTML = filtered.length ? filtered.slice(0, 60).map(u => {
+      const ls = u.lastSeen?.toMillis ? u.lastSeen.toMillis() : (typeof u.lastSeen === "number" ? u.lastSeen : 0);
+      const online = u.isOnline === true || (ls && now - ls < 180000);
+      return `
+        <div class="item">
+          <div class="item-head">
+            <div>
+              <b>${esc(u.name || u.displayName || u.username || 'User')}</b>
+              ${online ? '<span class="badge badge-green">🟢 Online</span>' : ''}
+              ${u.isBlocked ? '<span class="badge badge-red">🚫 Blocked</span>' : ''}
+              <br/>
+              <span class="muted">${esc(u.email || u.phone || u.mobile || '')} • UID: ${esc(u.id)}</span><br/>
+              <span class="badge badge-gold">🪙 Coins: ${esc(u.coins ?? 0)}</span>
+              <span class="badge">💎 Diamonds: ${esc(u.diamonds ?? 0)}</span>
+            </div>
+          </div>
+          <div class="actions">
+            <button class="btn btn-gold btn-sm" onclick="adminAct.editWallet('${esc(u.id)}','coins',${Number(u.coins||0)})">✏️ Coins</button>
+            <button class="btn btn-blue btn-sm" onclick="adminAct.editWallet('${esc(u.id)}','diamonds',${Number(u.diamonds||0)})">💎 Diamonds</button>
+            <button class="btn ${u.isBlocked ? 'btn-green' : 'btn-red'} btn-sm" onclick="adminAct.toggleBlock('${esc(u.id)}',${!u.isBlocked})">
+              ${u.isBlocked ? '✅ Unblock' : '🚫 Block'}
+            </button>
+          </div>
+        </div>
+      `;
+    }).join("") : '<p class="muted">Koi user nahi mila.</p>';
+  }
+  $("user-search").addEventListener("input", renderUsers);
+
+  function renderReports() {
+    const all = [...cachedTickets, ...cachedReports];
+    $("stat-reports").textContent = all.filter(x => x.status !== "resolved").length;
+    $("reports-list").innerHTML = all.length ? all.map(r => `
+      <div class="item">
+        <div class="item-head">
+          <div>
+            <span class="badge">${esc(r._col)}</span>
+            <b>${esc(r.subject || r.reason || 'Report')}</b><br/>
+            <span class="muted">UID: ${esc(r.uid || r.reportedBy || '-')}</span><br/>
+            <span>${esc(r.message || r.details || JSON.stringify(r))}</span>
+          </div>
+          <span class="badge ${r.status === 'resolved' ? 'badge-green' : 'badge-red'}">${esc(r.status || 'open')}</span>
+        </div>
+        <div class="actions">
+          <button class="btn btn-green btn-sm" onclick="adminAct.resolveItem('${esc(r._col)}','${esc(r.id)}')">✅ Mark Resolved</button>
+          <button class="btn btn-red btn-sm" onclick="adminAct.delItem('${esc(r._col)}','${esc(r.id)}')">🗑️ Delete</button>
+        </div>
+      </div>
+    `).join("") : '<p class="muted">Koi report ya support ticket nahi hai.</p>';
+  }
+
+  // Save App Control
+  $("save-config-btn").addEventListener("click", async () => {
+    try {
+      await setDoc(doc(db, "app_config", "settings"), {
+        loginEnabled: $("cfg-loginEnabled").checked,
+        maintenanceMode: $("cfg-maintenanceMode").checked,
+        adsEnabled: $("cfg-adsEnabled").checked,
+        razorpayEnabled: $("cfg-razorpayEnabled").checked,
+        forceUpdate: $("cfg-forceUpdate").checked,
+        maintenanceMessage: $("cfg-maintenanceMessage").value.trim(),
+        minVersion: $("cfg-minVersion").value.trim() || "1.0.0",
+        updateUrl: $("cfg-updateUrl").value.trim(),
+        bannerText: $("cfg-bannerText").value.trim(),
+        updatedAt: serverTimestamp()
+      }, { merge: true });
+      toast("✅ Live Settings Updated!");
+    } catch (e) { toast("❌ Error: " + e.message); }
+  });
+
+  // Save Live Notice
+  $("save-notice-btn").addEventListener("click", async () => {
+    try {
+      await setDoc(doc(db, "app_config", "settings"), {
+        liveNoticeActive: $("cfg-liveNoticeActive").checked,
+        liveNoticeTitle: $("cfg-liveNoticeTitle").value.trim(),
+        liveNoticeMessage: $("cfg-liveNoticeMessage").value.trim(),
+        noticeUpdatedAt: serverTimestamp()
+      }, { merge: true });
+      toast("📢 Live Notice Updated!");
+    } catch (e) { toast("❌ Error: " + e.message); }
+  });
+
+  // Send Direct Notification
+  $("send-notif-btn").addEventListener("click", async () => {
+    const toUid = $("notif-uid").value.trim();
+    const message = $("notif-msg").value.trim();
+    if (!toUid || !message) return toast("⚠️ UID aur Message donon likhein");
+    try {
+      await addDoc(collection(db, "notifications"), {
+        toUid,
+        fromUid: auth.currentUser.uid,
+        title: "Tikki Nova Admin",
+        message,
+        read: false,
+        createdAt: serverTimestamp()
+      });
+      $("notif-msg").value = "";
+      toast("📩 Notification Sent!");
+    } catch (e) { toast("❌ Error: " + e.message); }
+  });
+
+  // Global Actions
+  window.adminAct = {
+    async editWallet(uid, field, currentVal) {
+      const val = prompt(`Naya ${field} number daalein (Abhi: ${currentVal}):`, currentVal);
+      if (val === null) return;
+      const num = Number(val);
+      if (Number.isNaN(num) || num < 0) return toast("⚠️ Sahi number daalein");
+      await updateDoc(doc(db, "users", uid), { [field]: num });
+      toast(`✅ ${field} updated!`);
+    },
+    async toggleBlock(uid, blockState) {
+      await updateDoc(doc(db, "users", uid), { isBlocked: blockState });
+      toast(blockState ? "🚫 User Blocked!" : "✅ User Unblocked!");
+    },
+    async setWithdraw(id, status) {
+      await updateDoc(doc(db, "withdrawals", id), { status, updatedAt: serverTimestamp() });
+      toast(`Withdrawal ${status}!`);
+    },
+    async endRoom(id) {
+      if (!confirm("Kya aap yeh Live Room band karna chahte hain?")) return;
+      await deleteDoc(doc(db, "liveRooms", id));
+      toast("🛑 Live Room Ended!");
+    },
+    async delPost(id) {
+      if (!confirm("Post delete karein?")) return;
+      await deleteDoc(doc(db, "posts", id));
+      toast("🗑️ Post Deleted!");
+    },
+    async resolveItem(col, id) {
+      await updateDoc(doc(db, col, id), { status: "resolved" });
+      toast("✅ Marked Resolved!");
+    },
+    async delItem(col, id) {
+      await deleteDoc(doc(db, col, id));
+      toast("🗑️ Deleted!");
+    }
+  };
+</script>
+</body>
+</html>
