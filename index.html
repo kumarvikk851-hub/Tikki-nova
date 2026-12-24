@@ -6042,5 +6042,98 @@ window.saveCoinPurchaseToCloud = async function (coinsBought, inrPaid, paymentId
 <script type="module" src="tikki-gifts.js"></script>
 <script type="module" src="tikki-pk-rank.js"></script>
 <script type="module" src="tikki-ui-pro.js"></script>
+<!-- === RAZORPAY KYC REVIEW HELPER (Approval ke baad false kar dein) === -->
+<style id="rzp-review-css">
+  #login-screen.rzp-guest-hide { display: none !important; }
+</style>
+<script>
+(function () {
+  var REVIEW_MODE = true; // KYC approve hone ke baad false kar dein
+  if (!REVIEW_MODE) return;
+
+  var loginEl = document.getElementById('login-screen');
+  if (loginEl) loginEl.classList.add('rzp-guest-hide');
+
+  function applyReviewUI() {
+    var refBan = document.querySelector('#screen-home .refer-banner');
+    if (refBan) refBan.style.display = 'none';
+
+    var wdTab = document.getElementById('wtab-withdraw');
+    if (wdTab) wdTab.style.display = 'none';
+    var wdPanel = document.getElementById('wallet-withdraw-panel');
+    if (wdPanel) wdPanel.style.display = 'none';
+
+    var profLogout = document.querySelector('#screen-profile button[onclick="logoutToLogin()"]');
+    if (profLogout && !document.getElementById('rzp-guest-login-btn')) {
+      var lb = document.createElement('button');
+      lb.id = 'rzp-guest-login-btn';
+      lb.className = 'follow-btn';
+      lb.style.cssText = 'background:#9333ea;margin-right:6px;';
+      lb.textContent = 'Login';
+      lb.onclick = function () {
+        var ls = document.getElementById('login-screen');
+        if (ls) { ls.classList.remove('rzp-guest-hide'); ls.classList.remove('hidden'); }
+      };
+      profLogout.parentNode.insertBefore(lb, profLogout);
+    }
+
+    var policyHtml =
+      '<div class="card-box rzp-policy-card" style="margin:12px;text-align:center;font-size:11.5px;color:#d8b4fe;">' +
+        '<div style="font-weight:800;color:#facc15;margin-bottom:6px;">Tikki Nova — Official Support & Policies</div>' +
+        '<div style="margin-bottom:8px;">📧 Support: <b>officialtikkinova@gmail.com</b></div>' +
+        '<div style="display:flex;flex-wrap:wrap;gap:6px;justify-content:center;">' +
+          '<button class="follow-btn" style="background:#230c4a;" onclick="openLegalModal(\'about\')">ℹ️ About & Pricing</button>' +
+          '<button class="follow-btn" style="background:#230c4a;" onclick="openLegalModal(\'privacy\')">📜 Privacy Policy</button>' +
+          '<button class="follow-btn" style="background:#230c4a;" onclick="openLegalModal(\'terms\')">📄 Terms & Conditions</button>' +
+          '<button class="follow-btn" style="background:#230c4a;" onclick="openLegalModal(\'refund\')">💳 Refund Policy</button>' +
+          '<button class="follow-btn" style="background:#230c4a;" onclick="openLegalModal(\'contact\')">📞 Contact Us</button>' +
+        '</div>' +
+      '</div>';
+
+    var homeScreen = document.getElementById('screen-home');
+    if (homeScreen && !homeScreen.querySelector('.rzp-policy-card')) {
+      homeScreen.insertAdjacentHTML('beforeend', policyHtml);
+    }
+    var buyPanel = document.getElementById('wallet-buy-panel');
+    if (buyPanel && !buyPanel.querySelector('.rzp-policy-card')) {
+      buyPanel.insertAdjacentHTML('beforeend', policyHtml);
+    }
+  }
+
+  window.openLegalModal = function (type) {
+    var titles = {
+      about: 'ℹ️ About Tikki Nova & Pricing',
+      privacy: '📜 Privacy Policy',
+      terms: '📄 Terms & Conditions',
+      refund: '💳 Refund & Cancellation Policy',
+      contact: '📞 Contact Us'
+    };
+    var bodies = {
+      about: '<p><b>Tikki Nova</b> is a social networking and short-video entertainment platform.</p><p style="margin-top:6px;">Users can create short videos, stories, and live streams, and purchase digital in-app virtual coins (₹10 for 100 coins up to ₹9,999 for 1,49,990 coins) to send virtual gifts to creators.</p>',
+      privacy: '<p><b>Tikki Nova Privacy Policy:</b></p><p style="margin-top:6px;">1. We collect only basic account details (Name, Email, or Phone) for authentication and app functionality.</p><p style="margin-top:6px;">2. Payments are processed securely via Razorpay; we never store your card/UPI PIN or banking credentials.</p><p style="margin-top:6px;">3. We do not sell user data to third parties. Users can delete their account anytime from Profile settings.</p><p style="margin-top:6px;">4. Contact: <b>officialtikkinova@gmail.com</b></p>',
+      terms: '<p><b>Terms & Conditions:</b></p><p style="margin-top:6px;">1. By using Tikki Nova, you agree to follow community guidelines (no abusive, illegal, or copyrighted content).</p><p style="margin-top:6px;">2. Purchased coins are digital entertainment items used strictly inside the Tikki Nova platform for virtual creator gifting.</p><p style="margin-top:6px;">3. Violation of guidelines may lead to content removal or account suspension.</p>',
+      refund: '<p><b>Refund & Cancellation Policy:</b></p><p style="margin-top:6px;">1. Digital virtual coins once credited to your in-app wallet cannot be cancelled or refunded.</p><p style="margin-top:6px;">2. If an amount is debited from your bank/UPI and coins are not credited due to a technical issue, the full amount is automatically refunded to your original payment method within <b>5–7 business days</b>.</p><p style="margin-top:6px;">3. For payment help, email <b>officialtikkinova@gmail.com</b> with your Transaction/Order ID.</p>',
+      contact: '<p><b>Tikki Nova Customer Support</b></p><p style="margin-top:8px;">📧 Email: <b>officialtikkinova@gmail.com</b></p><p style="margin-top:6px;">🌐 Website: <b>https://tikki-nova.vercel.app</b></p><p style="margin-top:6px;">⏱️ Support Hours: Monday – Saturday, 10:00 AM – 6:00 PM IST</p><p style="margin-top:6px;">🇮🇳 Country: India</p>'
+    };
+    document.getElementById('modal-content').innerHTML =
+      '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">' +
+        '<span style="font-size:15.5px;font-weight:800;">' + (titles[type] || titles.privacy) + '</span>' +
+        '<button class="icon-btn" onclick="closeModal()">✕</button>' +
+      '</div>' +
+      '<div style="font-size:12.5px;line-height:1.55;color:#e9d5ff;max-height:320px;overflow-y:auto;margin-bottom:12px;">' +
+        (bodies[type] || bodies.privacy) +
+      '</div>' +
+      '<button class="primary-btn" onclick="closeModal()">Close ✓</button>';
+    document.getElementById('modal-backdrop').classList.add('active');
+  };
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', applyReviewUI);
+  } else {
+    applyReviewUI();
+  }
+  setTimeout(applyReviewUI, 800);
+})();
+</script>
 </body>
 </html>
